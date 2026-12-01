@@ -180,8 +180,9 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
 			["icon"] = InterruptTrack:GetAddonIcon(),
 			["var"] = nil,
 			["dbtab"] = InterruptTrackG,
-			["vTT"] = {{format("|T%s:16:16:0:0|t InterruptTrack", InterruptTrack:GetAddonIcon()),"v" .. InterruptTrack:GetVersion()}, {InterruptTrack:Trans("LID_LEFTCLICK"), InterruptTrack:Trans("LID_OPENSETTINGS")}, {InterruptTrack:Trans("LID_SHIFTRIGHTCLICK"), InterruptTrack:Trans("LID_HIDEMINIMAPBUTTON")}},
+			["vTT"] = {{format("|T%s:16:16:0:0|t InterruptTrack", InterruptTrack:GetAddonIcon()),"v" .. InterruptTrack:GetVersion()}, {InterruptTrack:Trans("LID_LEFTCLICK"), InterruptTrack:Trans("LID_OPENSETTINGS")}, {InterruptTrack:Trans("LID_RIGHTCLICK"), InterruptTrack:Trans("LID_OPENSETTINGS")}, {InterruptTrack:Trans("LID_SHIFTRIGHTCLICK"), InterruptTrack:Trans("LID_HIDEMINIMAPBUTTON")}},
 			["funcL"] = function() InterruptTrack:ToggleSettings() end,
+			["funcR"] = function() InterruptTrack:ToggleSettings() end,
 			["funcSR"] = function()
 				InterruptTrack:SV(InterruptTrackG, "MMBTN", false)
 				InterruptTrack:MSG(InterruptTrack:Trans("LID_MINIMAPBUTTONISNOWHIDDEN"))
