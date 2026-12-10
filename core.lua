@@ -37,9 +37,21 @@ local INTERRUPTS = {
 local SPELLRANKS = {}
 
 if InterruptTrack:IsForever() then
+	INTERRUPTS["DRUID"] = {{16979, 15, true, 20}}
+	INTERRUPTS["HUNTER"] = {}
+	INTERRUPTS["MAGE"] = {{2139, 30, false, 24}}
+	INTERRUPTS["PALADIN"] = {}
+	INTERRUPTS["PRIEST"] = {{15487, 45, true, 30}}
+	INTERRUPTS["ROGUE"] = {{1766, 10, false, 12}}
+	INTERRUPTS["SHAMAN"] = {{8042, 6, false, 4}}
+	INTERRUPTS["WARLOCK"] = {{19647, 30, false, 36}}
 	INTERRUPTS["WARRIOR"] = {{72, 12, false, 12}, {6552, 10, false, 38}}
 	SPELLRANKS[72] = {72, 1671, 1672}
+	SPELLRANKS[1766] = {1766, 1767, 1768, 1769}
 	SPELLRANKS[6552] = {6552, 6554}
+	SPELLRANKS[8042] = {8042, 8044, 8045, 8046, 10412, 10413, 10414}
+	SPELLRANKS[16979] = {16979, 1238122}
+	SPELLRANKS[19647] = {19244, 19647}
 end
 
 local SPECINTERRUPTS = {
@@ -69,6 +81,15 @@ for class, list in pairs(INTERRUPTS) do
 		SPELLCDS[tab[1]] = tab[2]
 	end
 end
+
+local RANKTOBASE = {}
+for baseID, ranks in pairs(SPELLRANKS) do
+	for i, rankID in ipairs(ranks) do
+		RANKTOBASE[rankID] = baseID
+	end
+end
+
+local FALLBACKICON = 134400
 
 local ROLEORDER = {
 	["TANK"] = 1,
@@ -175,6 +196,7 @@ local function IsKnownInterrupt(class, spellID)
 	if ranks then
 		for i, rankID in ipairs(ranks) do
 			if IsKnown(rankID) then return true end
+			if class == "WARLOCK" and IsKnownPetSpell(rankID) then return true end
 		end
 	elseif IsKnown(spellID) then
 		return true
@@ -335,7 +357,9 @@ function InterruptTrack:UpdateRoster()
 				for x, tab in ipairs(list) do
 					local key = GetKey(guid, tab[1])
 					local show = true
-					if filter then
+					if InterruptTrack:GetSpellInfo(tab[1]) == nil then
+						show = false
+					elseif filter then
 						show = IsKnownInterrupt(class, tab[1])
 					elseif allow then
 						show = AllowsSpell(allow, tab[1])
@@ -377,6 +401,11 @@ local function GetNameIndex()
 		local name = InterruptTrack:GetSpellInfo(spellID)
 		if name and IsSecret(name) == false then nameIndex[name] = spellID end
 	end
+
+	for rankID, baseID in pairs(RANKTOBASE) do
+		local name = InterruptTrack:GetSpellInfo(rankID)
+		if name and IsSecret(name) == false and nameIndex[name] == nil then nameIndex[name] = baseID end
+	end
 	return nameIndex
 end
 
@@ -384,9 +413,13 @@ local function ResolveSpellID(spellID)
 	if spellID == nil then return nil, true end
 	if IsSecret(spellID) == false then
 		if SPELLCDS[spellID] then return spellID, true end
+		if RANKTOBASE[spellID] then return RANKTOBASE[spellID], true end
 		if C_Spell and C_Spell.GetBaseSpell then
 			local ok, baseID = pcall(C_Spell.GetBaseSpell, spellID)
-			if ok and baseID and IsSecret(baseID) == false and SPELLCDS[baseID] then return baseID, true end
+			if ok and baseID and IsSecret(baseID) == false then
+				if SPELLCDS[baseID] then return baseID, true end
+				if RANKTOBASE[baseID] then return RANKTOBASE[baseID], true end
+			end
 		end
 		if C_Spell and C_Spell.GetSpellName then
 			local ok, name = pcall(C_Spell.GetSpellName, spellID)
@@ -406,7 +439,10 @@ local function ResolveSpellID(spellID)
 
 	if C_Spell and C_Spell.GetBaseSpell then
 		local ok, baseID = pcall(C_Spell.GetBaseSpell, spellID)
-		if ok and baseID and IsSecret(baseID) == false and SPELLCDS[baseID] then return baseID, true end
+		if ok and baseID and IsSecret(baseID) == false then
+			if SPELLCDS[baseID] then return baseID, true end
+			if RANKTOBASE[baseID] then return RANKTOBASE[baseID], true end
+		end
 	end
 	return nil, readable
 end
@@ -734,9 +770,15 @@ end
 
 local function SetKickedIcon(bar, spellID)
 	if C_Spell == nil or C_Spell.GetSpellTexture == nil then return false end
-	local ok, err = pcall(function() bar.icon:SetTexture(C_Spell.GetSpellTexture(spellID)) end)
-	if ok == false then InterruptTrack:DEBUG("KICKED ICON FAILED", tostring(err)) end
-	return ok
+	local ok, tex = pcall(C_Spell.GetSpellTexture, spellID)
+	if ok == false or (IsSecret(tex) == false and (tex == nil or tex == 0)) then
+		if ok == false then InterruptTrack:DEBUG("KICKED ICON FAILED", tostring(tex)) end
+		return false
+	end
+
+	local ok2, err = pcall(bar.icon.SetTexture, bar.icon, tex)
+	if ok2 == false then InterruptTrack:DEBUG("KICKED ICON FAILED", tostring(err)) end
+	return ok2
 end
 
 function InterruptTrack:UpdateBars()
@@ -792,6 +834,7 @@ function InterruptTrack:UpdateBars()
 				bar.showKicked = false
 				bar.iconID = entry.spellID
 				local _, _, icon = InterruptTrack:GetSpellInfo(entry.spellID)
+				if icon == nil or icon == 0 then icon = FALLBACKICON end
 				bar.icon:SetTexture(icon)
 			end
 
@@ -885,6 +928,7 @@ local function GetKickInfo()
 
 	if best == nil then return nil end
 	local _, _, icon = InterruptTrack:GetSpellInfo(best.spellID)
+	if icon == nil or icon == 0 then icon = FALLBACKICON end
 	return {
 		["icon"] = icon,
 		["initial"] = FirstChar(best.name),
@@ -1007,6 +1051,7 @@ local function PaintKickBox(box, icon)
 	if box.spellID ~= entry.spellID then
 		box.spellID = entry.spellID
 		local _, _, tex = InterruptTrack:GetSpellInfo(entry.spellID)
+		if tex == nil or tex == 0 then tex = FALLBACKICON end
 		box.icon:SetTexture(tex)
 	end
 
