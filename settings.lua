@@ -130,6 +130,7 @@ function InterruptTrack:InitSettings()
 
 	itset:SuspendLayout()
 	itset:AddSearch()
+	itset:AddDiscordFooter("https://discord.gg/qFurNgNqgm")
 	AddCategory("GENERAL")
 	AddCheckbox("MMBTN", true, function(value)
 		if value then
