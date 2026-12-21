@@ -90,6 +90,60 @@ for baseID, ranks in pairs(SPELLRANKS) do
 end
 
 local FALLBACKICON = 134400
+local DEFAULT_BARTEXTURE = "BLIZZARD"
+local DEFAULT_BARTEXTURE_PATH = "Interface\\TargetingFrame\\UI-StatusBar"
+local PREVIEW_COLOR = {0.25, 0.65, 0.9, 1}
+local BARTEXTURES = {
+	{
+		["value"] = "BLIZZARD",
+		["label"] = "LID_BARTEXTURE_BLIZZARD",
+		["texture"] = "Interface\\TargetingFrame\\UI-StatusBar"
+	},
+	{
+		["value"] = "FLAT",
+		["label"] = "LID_BARTEXTURE_FLAT",
+		["texture"] = "Interface\\Buttons\\WHITE8X8"
+	},
+	{
+		["value"] = "RAID",
+		["label"] = "LID_BARTEXTURE_RAID",
+		["texture"] = "Interface\\RaidFrame\\Raid-Bar-Hp-Fill"
+	},
+	{
+		["value"] = "SKILLS",
+		["label"] = "LID_BARTEXTURE_SKILLS",
+		["texture"] = "Interface\\PaperDollInfoFrame\\UI-Character-Skills-Bar"
+	},
+	{
+		["value"] = "BARFILL",
+		["label"] = "LID_BARTEXTURE_BARFILL",
+		["texture"] = "Interface\\TargetingFrame\\UI-TargetingFrame-BarFill"
+	}
+}
+
+local function NormalizeTexturePath(path)
+	if type(path) == "number" then return tostring(path) end
+	if type(path) ~= "string" then return nil end
+	local norm = strlower(gsub(path, "/", "\\"))
+	norm = gsub(norm, "%.blp$", "")
+	norm = gsub(norm, "%.tga$", "")
+	return norm
+end
+
+local BARTEXTUREMAP = {}
+local BARTEXTUREPATHS = {}
+for i, item in ipairs(BARTEXTURES) do
+	BARTEXTUREMAP[item.value] = item.texture
+	local norm = NormalizeTexturePath(item.texture)
+	if norm then BARTEXTUREPATHS[norm] = true end
+end
+
+local function GetLSM()
+	if LibStub == nil then return nil end
+	local ok, lsm = pcall(LibStub, "LibSharedMedia-3.0", true)
+	if ok and type(lsm) == "table" and type(lsm.HashTable) == "function" and type(lsm.Fetch) == "function" then return lsm end
+	return nil
+end
 
 local ROLEORDER = {
 	["TANK"] = 1,
@@ -148,6 +202,7 @@ local msgBlocked = false
 local elapsed = 0
 local markElapsed = 0
 local lastKicker = nil
+local lastKickSpell = nil
 local announcer = nil
 local syncedNext = nil
 local announcePending = false
@@ -165,12 +220,21 @@ end
 
 local function Safe(value, fallback)
 	if value == nil or IsSecret(value) then return fallback end
+	if InterruptTrack.CanAccessValue and InterruptTrack:CanAccessValue(value) ~= true then return fallback end
+	return value
+end
+
+local function SafeString(value)
+	if type(value) ~= "string" then return nil end
+	if IsSecret(value) then return nil end
+	if InterruptTrack.CanAccessValue and InterruptTrack:CanAccessValue(value) ~= true then return nil end
+	if value == "" then return nil end
 	return value
 end
 
 local function IsInInstanceGroup()
 	if LE_PARTY_CATEGORY_INSTANCE == nil then return false end
-	return IsInGroup(LE_PARTY_CATEGORY_INSTANCE) == true
+	return Safe(IsInGroup(LE_PARTY_CATEGORY_INSTANCE), false) == true
 end
 
 local function IsKnown(spellID)
@@ -330,6 +394,71 @@ function InterruptTrack:GetSortModes()
 	}
 end
 
+function InterruptTrack:GetBarTextures()
+	local choices = {}
+	for i, item in ipairs(BARTEXTURES) do
+		tinsert(choices, {
+			["value"] = item.value,
+			["label"] = item.label,
+			["texture"] = item.texture,
+			["textureColor"] = PREVIEW_COLOR
+		})
+	end
+
+	local lsm = GetLSM()
+	if lsm then
+		local ok, hash = pcall(lsm.HashTable, lsm, "statusbar")
+		if ok and type(hash) == "table" then
+			local extra = {}
+			for name, path in pairs(hash) do
+				local validPath = (type(path) == "string" and path ~= "") or (type(path) == "number" and path > 0)
+				if type(name) == "string" and name ~= "" and validPath then
+					local norm = NormalizeTexturePath(path)
+					if norm == nil or BARTEXTUREPATHS[norm] ~= true then
+						tinsert(extra, {
+							["name"] = name,
+							["sort"] = strlower(name),
+							["path"] = path
+						})
+					end
+				end
+			end
+
+			table.sort(extra, function(a, b)
+				if a.sort ~= b.sort then return a.sort < b.sort end
+				return a.name < b.name
+			end)
+
+			for i, item in ipairs(extra) do
+				tinsert(choices, {
+					["value"] = "LSM:" .. item.name,
+					["label"] = item.name,
+					["texture"] = item.path,
+					["textureColor"] = PREVIEW_COLOR
+				})
+			end
+		end
+	end
+
+	return choices
+end
+
+function InterruptTrack:GetBarTexture()
+	local key = InterruptTrack:GV(GetDB(), "BARTEXTURE", DEFAULT_BARTEXTURE)
+	if type(key) == "string" then
+		if BARTEXTUREMAP[key] then return BARTEXTUREMAP[key] end
+		if strsub(key, 1, 4) == "LSM:" then
+			local lsm = GetLSM()
+			if lsm then
+				local ok, path = pcall(lsm.Fetch, lsm, "statusbar", strsub(key, 5), true)
+				if ok and ((type(path) == "string" and path ~= "") or (type(path) == "number" and path > 0)) then return path end
+			end
+		end
+	end
+
+	return DEFAULT_BARTEXTURE_PATH
+end
+
 function InterruptTrack:UpdateRoster()
 	if IsInGroup() == false and IsInInstanceGroup() == false then
 		wipe(hasAddon)
@@ -454,8 +583,9 @@ local function FindReadyEntry(guid)
 	return nil
 end
 
-local function SetLastKicker(guid)
+local function SetLastKicker(guid, spellID)
 	lastKicker = guid
+	lastKickSpell = spellID
 	announcePending = true
 end
 
@@ -469,7 +599,7 @@ local function StartUnknownCooldown(entry, castTime, kicked, hasKicked, plate)
 	}
 
 	AddPlateKick(plate, entry.key)
-	SetLastKicker(entry.guid)
+	SetLastKicker(entry.guid, entry.spellID)
 end
 
 function InterruptTrack:OnUnknownCast(unit)
@@ -531,7 +661,7 @@ function InterruptTrack:OnCast(unit, spellID)
 		InterruptTrack:DEBUG("CAST matched pending interrupt", DebugValue(spellID))
 	end
 
-	SetLastKicker(guid)
+	SetLastKicker(guid, spellID)
 	if owner == "player" then InterruptTrack:SendKick(spellID, casted[key].duration) end
 	InterruptTrack:DEBUG("CAST", DebugValue(unit), DebugValue(spellID), DebugValue(guid))
 	if isNew then
@@ -619,10 +749,12 @@ function InterruptTrack:CreateBar(index)
 	bar.bg:SetColorTexture(0, 0, 0, 0.5)
 	bar.icon = bar:CreateTexture(nil, "ARTWORK")
 	bar.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	local texture = InterruptTrack:GetBarTexture()
 	bar.status = CreateFrame("StatusBar", "ITBar" .. index .. "Status", bar)
 	bar.status:SetMinMaxValues(0, 1)
 	bar.status:SetValue(1)
-	bar.status:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+	bar.status:SetStatusBarTexture(texture)
+	bar.statusTexture = texture
 	bar.statusBg = bar.status:CreateTexture(nil, "BACKGROUND")
 	bar.statusBg:SetAllPoints(bar.status)
 	bar.statusBg:SetColorTexture(0.1, 0.1, 0.1, 0.7)
@@ -641,13 +773,57 @@ function InterruptTrack:CreateBar(index)
 	return bar
 end
 
+local function IsInCombat(combatOverride)
+	if combatOverride ~= nil then return combatOverride == true end
+	if InCombatLockdown and Safe(InCombatLockdown(), false) == true then return true end
+	if UnitAffectingCombat and Safe(UnitAffectingCombat("player"), false) == true then return true end
+	return false
+end
+
+local function ShouldShowTracker(combatOverride)
+	if InterruptTrack.IsSettingsOpen and InterruptTrack:IsSettingsOpen() then return true end
+	local db = GetDB()
+	if InterruptTrack:GV(db, "ONLYINCOMBAT", false) == true and IsInCombat(combatOverride) == false then return false end
+	local inInstance = false
+	local instanceType = "none"
+	if IsInInstance then
+		local ok, inInst, instType = pcall(IsInInstance)
+		if ok then
+			inInstance = Safe(inInst, false) == true
+			instanceType = SafeString(instType) or "none"
+		end
+	end
+
+	if inInstance then
+		if instanceType == "party" then return InterruptTrack:GV(db, "SHOWDUNGEON", true) == true end
+		if instanceType == "raid" then return InterruptTrack:GV(db, "SHOWRAID", true) == true end
+		if instanceType == "arena" or instanceType == "pvp" then return InterruptTrack:GV(db, "SHOWPVP", true) == true end
+	end
+
+	if Safe(IsInRaid(), false) == true then return InterruptTrack:GV(db, "SHOWRAID", true) == true end
+	if Safe(IsInGroup(), false) == true or IsInInstanceGroup() then return InterruptTrack:GV(db, "SHOWPARTY", true) == true end
+	return InterruptTrack:GV(db, "SHOWSOLO", false) == true
+end
+
+function InterruptTrack:UpdateVisibility(combatOverride)
+	if self.frame == nil then return end
+	local show = ShouldShowTracker(combatOverride)
+	local wasShown = self.frame:IsShown() == true
+	self.frame:SetShown(show)
+	if show and wasShown == false then InterruptTrack:UpdateBars() end
+end
+
 function InterruptTrack:ApplyLayout()
 	if self.frame == nil then return end
 	local db = GetDB()
 	local width = InterruptTrack:GV(db, "BARWIDTH", 200)
 	local height = InterruptTrack:GV(db, "BARHEIGHT", 24)
 	local spacing = InterruptTrack:GV(db, "BARSPACING", 2)
-	local fontSize = math.max(8, math.floor(height * 0.5))
+	local texture = InterruptTrack:GetBarTexture()
+	local defaultFontSize = math.max(8, math.min(32, math.floor(height * 0.5)))
+	local fontSize = InterruptTrack:GV(db, "FONTSIZE", defaultFontSize)
+	if type(fontSize) ~= "number" then fontSize = defaultFontSize end
+	fontSize = math.max(8, math.min(32, math.floor(fontSize + 0.5)))
 	for i = 1, #entries do
 		local bar = bars[i] or InterruptTrack:CreateBar(i)
 		bar:SetSize(width, height)
@@ -659,6 +835,11 @@ function InterruptTrack:ApplyLayout()
 		bar.status:ClearAllPoints()
 		bar.status:SetPoint("TOPLEFT", bar, "TOPLEFT", height + 2, 0)
 		bar.status:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", 0, 0)
+		if bar.statusTexture ~= texture then
+			bar.status:SetStatusBarTexture(texture)
+			bar.statusTexture = texture
+		end
+
 		bar.circle:ClearAllPoints()
 		bar.circle:SetPoint("RIGHT", bar, "LEFT", -2, 0)
 		bar.circle:SetSize(height, height)
@@ -679,6 +860,7 @@ function InterruptTrack:ApplyLayout()
 	self.frame.empty:SetShown(#entries == 0)
 	InterruptTrack:SetFontSize(self.frame.emptyText, fontSize, "OUTLINE")
 	self.frame.emptyText:SetShown(#entries == 0)
+	InterruptTrack:UpdateVisibility()
 end
 
 local function IsGroupLeader(unit)
@@ -761,11 +943,20 @@ local function GetNextInRotation()
 		end
 	end
 
+	local first = nil
+	local second = nil
 	for x = 0, count - 1 do
 		local guid = order[((start - 1 + x) % count) + 1]
-		if ready[guid] then return guid end
+		if ready[guid] then
+			if first == nil then
+				first = guid
+			else
+				second = guid
+				break
+			end
+		end
 	end
-	return nil
+	return first, second
 end
 
 local function SetKickedIcon(bar, spellID)
@@ -793,6 +984,7 @@ function InterruptTrack:UpdateBars()
 	local sorter = SORTERS[mode] or SORTERS["ROLE"]
 	table.sort(entries, sorter)
 	local nextKicker = nil
+	local afterKicker = nil
 	local wasPending = announcePending
 	announcePending = false
 	if rotation then
@@ -800,10 +992,12 @@ function InterruptTrack:UpdateBars()
 		if mine == false and syncedNext ~= nil then
 			nextKicker = syncedNext
 		else
-			nextKicker = GetNextInRotation()
+			nextKicker, afterKicker = GetNextInRotation()
 		end
 
-		if mine and wasPending then InterruptTrack:AnnounceNext(nextKicker) end
+		if mine and wasPending then InterruptTrack:AnnounceNext(nextKicker, afterKicker) end
+	elseif wasPending and lastKicker ~= nil and lastKicker == Safe(UnitGUID("player")) then
+		InterruptTrack:AnnounceChat(lastKicker, lastKickSpell, nil, nil)
 	end
 
 	PK.next = nextKicker
@@ -1155,9 +1349,49 @@ end
 
 local function GetChannel()
 	if IsInInstanceGroup() then return "INSTANCE_CHAT" end
-	if IsInRaid() then return "RAID" end
-	if IsInGroup() then return "PARTY" end
+	if Safe(IsInRaid(), false) == true then return "RAID" end
+	if Safe(IsInGroup(), false) == true then return "PARTY" end
 	return nil
+end
+
+local function IsChatRestricted()
+	if msgBlocked == true then return true end
+	if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown then
+		local ok, locked = pcall(C_ChatInfo.InChatMessagingLockdown)
+		if ok == false or Safe(locked, true) == true then return true end
+	end
+
+	if C_RestrictedActions and C_RestrictedActions.IsAddOnRestrictionActive and Enum and Enum.AddOnRestrictionType then
+		local types = Enum.AddOnRestrictionType
+		local checks = {types.Encounter, types.ChallengeMode, types.PvPMatch}
+		for i = 1, #checks do
+			local kind = checks[i]
+			if kind ~= nil then
+				local ok, active = pcall(C_RestrictedActions.IsAddOnRestrictionActive, kind)
+				if ok == false or Safe(active, true) == true then return true end
+			end
+		end
+	end
+
+	return false
+end
+
+local function SendChatSafe(text, channel)
+	if IsChatRestricted() then return false end
+	text = SafeString(text)
+	channel = SafeString(channel)
+	if text == nil or channel == nil then return false end
+	if channel ~= "PARTY" and channel ~= "RAID" and channel ~= "INSTANCE_CHAT" then return false end
+	local sendFunc = nil
+	if C_ChatInfo and C_ChatInfo.SendChatMessage then
+		sendFunc = C_ChatInfo.SendChatMessage
+	elseif SendChatMessage then
+		sendFunc = SendChatMessage
+	end
+
+	if sendFunc == nil then return false end
+	local ok = pcall(sendFunc, text, channel)
+	return ok == true
 end
 
 local function Send(msg)
@@ -1213,33 +1447,72 @@ function InterruptTrack:SendHello(force)
 end
 
 local function FindEntryByGUID(guid)
+	if SafeString(guid) == nil then return nil end
 	for i, entry in ipairs(entries) do
 		if entry.guid == guid then return entry end
 	end
 	return nil
 end
 
-function InterruptTrack:AnnounceChat(guid)
-	if InterruptTrack:GetWoWBuild() == "RETAIL" then return end
-	if SendChatMessage == nil then return end
-	if InterruptTrack:GV(GetDB(), "ANNOUNCEKICKCHAT", false) ~= true then return end
-	local entry = FindEntryByGUID(guid)
-	if entry == nil then return end
-	if entry.unit == "player" or hasAddon[entry.name] == true then return end
-	local now = GetTime()
-	if lastChatAnnounce[guid] ~= nil and now - lastChatAnnounce[guid] < CHATANNOUNCECD then return end
-	local channel = GetChannel()
-	if channel == nil then return end
-	lastChatAnnounce[guid] = now
-	local spell = Safe(InterruptTrack:GetSpellInfo(entry.spellID), "")
-	SendChatMessage(format(InterruptTrack:Trans("LID_CHATNEXTKICK"), entry.name, spell), channel)
-	InterruptTrack:DEBUG("CHAT ANNOUNCE", entry.name, spell)
+local function FindReadyEntryByGUID(guid)
+	if SafeString(guid) == nil then return nil end
+	local fallback = nil
+	for i, entry in ipairs(entries) do
+		if entry.guid == guid then
+			if entry.remaining <= 0 then return entry end
+			if fallback == nil then fallback = entry end
+		end
+	end
+	return fallback
 end
 
-function InterruptTrack:AnnounceNext(guid)
-	if guid == nil then return end
-	Send("N:" .. guid)
-	InterruptTrack:AnnounceChat(guid)
+function InterruptTrack:AnnounceChat(kickerGUID, kickerSpellID, nowGUID, nextGUID)
+	if InterruptTrack:GV(GetDB(), "ANNOUNCEKICKCHAT", false) ~= true then return end
+	if IsChatRestricted() then return end
+	local channel = GetChannel()
+	if channel == nil then return end
+	kickerGUID = SafeString(kickerGUID)
+	nowGUID = SafeString(nowGUID)
+	nextGUID = SafeString(nextGUID)
+	local throttleKey = kickerGUID or nowGUID
+	if throttleKey == nil then return end
+	local now = GetTime()
+	if lastChatAnnounce[throttleKey] ~= nil and now - lastChatAnnounce[throttleKey] < CHATANNOUNCECD then return end
+	local parts = {}
+	local kickerEntry = FindEntryByGUID(kickerGUID)
+	local kickerName = kickerEntry and SafeString(kickerEntry.name) or nil
+	if kickerName then
+		local spellID = Safe(kickerSpellID)
+		if spellID == nil and kickerEntry then spellID = kickerEntry.spellID end
+		local spell = spellID and SafeString(InterruptTrack:GetSpellInfo(spellID)) or nil
+		local part = format(InterruptTrack:Trans("LID_CHATKICKED"), kickerName)
+		if spell then part = part .. " (" .. spell .. ")" end
+		tinsert(parts, part)
+	end
+
+	local nowEntry = FindReadyEntryByGUID(nowGUID)
+	local nowName = nowEntry and SafeString(nowEntry.name) or nil
+	if nowName then
+		local nowSpell = nowEntry.spellID and SafeString(InterruptTrack:GetSpellInfo(nowEntry.spellID)) or nil
+		local part = format(InterruptTrack:Trans("LID_CHATKICKNOW"), nowName)
+		if nowSpell then part = part .. " (" .. nowSpell .. ")" end
+		tinsert(parts, part)
+	end
+
+	local nextEntry = FindReadyEntryByGUID(nextGUID)
+	local nextName = nextEntry and SafeString(nextEntry.name) or nil
+	if nextName then tinsert(parts, format(InterruptTrack:Trans("LID_CHATKICKNEXT"), nextName)) end
+	if #parts == 0 then return end
+	local msg = table.concat(parts, " | ")
+	if SendChatSafe(msg, channel) then
+		lastChatAnnounce[throttleKey] = now
+		InterruptTrack:DEBUG("CHAT ANNOUNCE", msg)
+	end
+end
+
+function InterruptTrack:AnnounceNext(guid, secondGuid)
+	if guid ~= nil then Send("N:" .. guid) end
+	InterruptTrack:AnnounceChat(lastKicker, lastKickSpell, guid, secondGuid)
 end
 
 function InterruptTrack:HasAddon(name)
@@ -1339,7 +1612,7 @@ function InterruptTrack:OnAddonMessage(msg, sender)
 			pending.time = nil
 		end
 
-		SetLastKicker(guid)
+		SetLastKicker(guid, spellID)
 		InterruptTrack:DEBUG("KICK from", name, spellID, duration)
 		if isNew then
 			InterruptTrack:UpdateRoster()
@@ -1592,8 +1865,17 @@ InterruptTrack:RegisterEvent(eventFrame, "NAME_PLATE_UNIT_ADDED")
 InterruptTrack:RegisterEvent(eventFrame, "NAME_PLATE_UNIT_REMOVED")
 InterruptTrack:RegisterEvent(eventFrame, "CHAT_MSG_ADDON")
 InterruptTrack:RegisterEvent(eventFrame, "PLAYER_TARGET_CHANGED")
+InterruptTrack:RegisterEvent(eventFrame, "ZONE_CHANGED_NEW_AREA")
+InterruptTrack:RegisterEvent(eventFrame, "PLAYER_REGEN_DISABLED")
+InterruptTrack:RegisterEvent(eventFrame, "PLAYER_REGEN_ENABLED")
 eventFrame:SetScript("OnEvent", function(sel, event, ...)
-	if event == "UNIT_SPELLCAST_INTERRUPTED" then
+	if event == "ZONE_CHANGED_NEW_AREA" then
+		InterruptTrack:UpdateVisibility()
+	elseif event == "PLAYER_REGEN_DISABLED" then
+		InterruptTrack:UpdateVisibility(true)
+	elseif event == "PLAYER_REGEN_ENABLED" then
+		InterruptTrack:UpdateVisibility(false)
+	elseif event == "UNIT_SPELLCAST_INTERRUPTED" then
 		local unit, castGUID, spellID = ...
 		InterruptTrack:DEBUG("EVENT INTERRUPTED", DebugValue(unit), DebugValue(castGUID), DebugValue(spellID))
 		InterruptTrack:OnInterrupted(unit, spellID)
@@ -1615,6 +1897,8 @@ eventFrame:SetScript("OnEvent", function(sel, event, ...)
 		InterruptTrack:OnTargetChanged()
 	elseif event == "CHAT_MSG_ADDON" then
 		local prefix, msg, _, sender = ...
+		if InterruptTrack.CanAccessValues and InterruptTrack:CanAccessValues(prefix, msg, sender) ~= true then return end
+		if IsSecret(prefix) or IsSecret(msg) or IsSecret(sender) then return end
 		if prefix == PREFIX then
 			InterruptTrack:OnAddonMessage(msg, sender)
 		elseif prefix == BLIZZIPREFIX then

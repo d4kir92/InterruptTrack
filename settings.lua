@@ -9,6 +9,10 @@ function InterruptTrack:ToggleSettings()
 	itset:Toggle()
 end
 
+function InterruptTrack:IsSettingsOpen()
+	return itset ~= nil and itset:IsShown() == true
+end
+
 local function OnSlash(msg)
 	local cmd = ""
 	if msg then cmd = strlower(strtrim(msg)) end
@@ -58,11 +62,13 @@ local function AddCategory(key, level)
 	})
 end
 
-local function AddCheckbox(key, default, func)
+local function AddCheckbox(key, default, func, tooltip, added)
 	itset:AddCheckbox({
 		["label"] = "LID_" .. key,
 		["search"] = key,
 		["value"] = GetConfig(key, default),
+		["tooltip"] = tooltip,
+		["added"] = added,
 		["func"] = function(value)
 			InterruptTrack:SV(InterruptTrackG, key, value)
 			if func then func(value) end
@@ -70,7 +76,7 @@ local function AddCheckbox(key, default, func)
 	})
 end
 
-local function AddSlider(key, default, min, max, step, decimals, func)
+local function AddSlider(key, default, min, max, step, decimals, func, added)
 	itset:AddSlider({
 		["label"] = "LID_" .. key,
 		["search"] = key,
@@ -79,6 +85,7 @@ local function AddSlider(key, default, min, max, step, decimals, func)
 		["max"] = max,
 		["step"] = step,
 		["decimals"] = decimals,
+		["added"] = added,
 		["func"] = function(value)
 			InterruptTrack:SV(InterruptTrackG, key, value)
 			if func then func(value) end
@@ -98,12 +105,13 @@ local function AddKeybind(key, default, func)
 	})
 end
 
-local function AddDropdown(key, default, choices, func)
+local function AddDropdown(key, default, choices, func, added)
 	itset:AddDropdown({
 		["label"] = "LID_" .. key,
 		["search"] = key,
 		["value"] = GetConfig(key, default),
 		["choices"] = choices,
+		["added"] = added,
 		["func"] = function(value)
 			InterruptTrack:SV(InterruptTrackG, key, value)
 			if func then func(value) end
@@ -151,13 +159,29 @@ function InterruptTrack:InitSettings()
 
 	AddCheckbox("ROTATIONSKIPHEALER", true, function() InterruptTrack:UpdateBars() end)
 	AddCheckbox("NAMEPLATEKICKS", true, function() InterruptTrack:UpdatePlateKicks() end)
-	if InterruptTrack:GetWoWBuild() ~= "RETAIL" then AddCheckbox("ANNOUNCEKICKCHAT", false) end
+	AddCheckbox("ANNOUNCEKICKCHAT", false, nil, "LID_ANNOUNCEKICKCHAT_TOOLTIP", "2026-12-21")
 	AddCheckbox("SHOWRAIDMARK", true, function() InterruptTrack:UpdateMarks() end)
 	AddCategory("BAR", 2)
+	AddDropdown("BARTEXTURE", "BLIZZARD", InterruptTrack:GetBarTextures(), function()
+		InterruptTrack:ApplyLayout()
+		InterruptTrack:UpdateBars()
+	end, "2026-12-21")
 	AddSlider("BARWIDTH", 200, 100, 400, 5, 0, function() InterruptTrack:ApplyLayout() end)
 	AddSlider("BARHEIGHT", 24, 10, 60, 1, 0, function() InterruptTrack:ApplyLayout() end)
 	AddSlider("BARSPACING", 2, 0, 20, 1, 0, function() InterruptTrack:ApplyLayout() end)
+	AddSlider("FONTSIZE", math.max(8, math.min(32, math.floor(GetConfig("BARHEIGHT", 24) * 0.5))), 8, 32, 1, 0, function() InterruptTrack:ApplyLayout() end, "2026-12-21")
+	AddCategory("VISIBILITY", 2)
+	AddCheckbox("SHOWSOLO", false, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
+	AddCheckbox("SHOWPARTY", true, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
+	AddCheckbox("SHOWRAID", true, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
+	AddCheckbox("SHOWDUNGEON", true, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
+	AddCheckbox("SHOWPVP", true, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
+	AddCheckbox("ONLYINCOMBAT", false, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
 	itset:ResumeLayout()
+	if itset.HookScript then
+		itset:HookScript("OnShow", function() InterruptTrack:UpdateVisibility() end)
+		itset:HookScript("OnHide", function() InterruptTrack:UpdateVisibility() end)
+	end
 end
 
 local eventFrame = CreateFrame("Frame")
