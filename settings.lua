@@ -2,8 +2,12 @@
 local _, InterruptTrack = ...
 InterruptTrack:SetAddonOutput()
 local itset = nil
-local DEFAULT_WIDTH = 420
+local whatsNew = nil
+local whatsNewPending = false
+local DEFAULT_WIDTH = 580
 local DEFAULT_HEIGHT = 520
+local MIN_WIDTH = 510
+local MIN_HEIGHT = 240
 function InterruptTrack:ToggleSettings()
 	if itset == nil then return end
 	itset:Toggle()
@@ -120,21 +124,34 @@ local function AddDropdown(key, default, choices, func, added)
 end
 
 function InterruptTrack:InitSettings()
+	local title = format("|T%s:16:16:0:0|t InterruptTrack v%s", InterruptTrack:GetAddonIcon(), InterruptTrack:GetVersion())
 	itset = InterruptTrack:CreateUIWindow({
 		["name"] = "InterruptTrackSettings",
 		["pTab"] = {"CENTER"},
-		["width"] = GetConfig("WINDOWWIDTH", DEFAULT_WIDTH),
-		["height"] = GetConfig("WINDOWHEIGHT", DEFAULT_HEIGHT),
-		["minWidth"] = 360,
-		["minHeight"] = 240,
+		["width"] = math.max(MIN_WIDTH, GetConfig("WINDOWWIDTH", DEFAULT_WIDTH)),
+		["height"] = math.max(MIN_HEIGHT, GetConfig("WINDOWHEIGHT", DEFAULT_HEIGHT)),
+		["minWidth"] = MIN_WIDTH,
+		["minHeight"] = MIN_HEIGHT,
+		["navigation"] = true,
 		["onResize"] = function(width, height)
 			InterruptTrack:SV(InterruptTrackG, "WINDOWWIDTH", width)
 			InterruptTrack:SV(InterruptTrackG, "WINDOWHEIGHT", height)
 		end,
 		["getCollapsed"] = function(key) return GetCollapsed(key) end,
 		["setCollapsed"] = function(key, collapsed) SetCollapsed(key, collapsed) end,
-		["title"] = format("|T%s:16:16:0:0|t InterruptTrack v%s", InterruptTrack:GetAddonIcon(), InterruptTrack:GetVersion())
+		["title"] = title
 	})
+
+	InterruptTrackG["WHATSNEW"] = InterruptTrackG["WHATSNEW"] or {}
+	if InterruptTrack.CreateUIWhatsNew then
+		whatsNew = InterruptTrack:CreateUIWhatsNew({
+			["name"] = "InterruptTrackWhatsNew",
+			["title"] = title,
+			["db"] = InterruptTrackG["WHATSNEW"],
+			["since"] = "2026-12-21",
+			["getSettings"] = function() return itset end
+		})
+	end
 
 	itset:SuspendLayout()
 	itset:AddSearch()
@@ -147,6 +164,8 @@ function InterruptTrack:InitSettings()
 			InterruptTrack:HideMMBtn("InterruptTrack")
 		end
 	end)
+
+	if whatsNew then whatsNew:AddSettingsCheckbox(itset, "2026-12-21") end
 
 	if InterruptTrack.NAMEPLATEFEATURE == true then AddKeybind("MARKKEY", nil, function() InterruptTrack:ApplyKeybind() end) end
 	AddCategory("DISPLAY")
@@ -185,7 +204,20 @@ function InterruptTrack:InitSettings()
 end
 
 local eventFrame = CreateFrame("Frame")
+local function TryShowWhatsNew()
+	if whatsNew == nil then return end
+	if InCombatLockdown and InterruptTrack:CanAccessValue(InCombatLockdown()) and InCombatLockdown() == true then
+		whatsNewPending = true
+		eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+		return
+	end
+
+	whatsNewPending = false
+	whatsNew:ShowIfNew()
+end
+
 eventFrame:RegisterEvent("PLAYER_LOGIN")
+eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 eventFrame:SetScript("OnEvent", function(self, event, ...)
 	if event == "PLAYER_LOGIN" then
 		InterruptTrackG = InterruptTrackG or {}
@@ -215,5 +247,11 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
 			end,
 			["dbkey"] = "MMBTN"
 		})
+	elseif event == "PLAYER_ENTERING_WORLD" then
+		self:UnregisterEvent("PLAYER_ENTERING_WORLD")
+		InterruptTrack:After(2, TryShowWhatsNew, "InterruptTrackWhatsNew")
+	elseif event == "PLAYER_REGEN_ENABLED" then
+		self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+		if whatsNewPending then TryShowWhatsNew() end
 	end
 end)
