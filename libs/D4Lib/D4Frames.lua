@@ -380,19 +380,45 @@ function D4:SetColor(name, r, g, b, a)
     TAB[name .. "_A"] = a or 0
 end
 
-function D4:ShowColorPicker(r, g, b, a, changedCallback, revertCallback)
+function D4:ShowColorPicker(r, g, b, a, changedCallback, revertCallback, hasOpacity)
+    if ColorPickerFrame == nil then
+        D4:MSG("[ShowColorPicker] Missing ColorPicker")
+        return
+    end
+
+    local useOpacity = hasOpacity ~= false
+    local prev = {r, g, b, a}
     if ColorPickerFrame.SetupColorPickerAndShow then
         local info = {}
         info.swatchFunc = changedCallback
-        info.hasOpacity = true
+        info.hasOpacity = useOpacity
         info.opacityFunc = changedCallback
-        info.cancelFunc = function() end
-        info.extraInfo = "TEST"
+        info.cancelFunc = function()
+            if type(revertCallback) == "function" then
+                revertCallback(prev)
+            elseif type(changedCallback) == "function" then
+                changedCallback(prev)
+            end
+        end
+
         info.r = r
         info.g = g
         info.b = b
         info.opacity = a
         ColorPickerFrame:SetupColorPickerAndShow(info)
+    elseif ColorPickerFrame.SetColorRGB then
+        ColorPickerFrame.func = nil
+        ColorPickerFrame.opacityFunc = nil
+        ColorPickerFrame.cancelFunc = nil
+        ColorPickerFrame:SetColorRGB(r, g, b)
+        ColorPickerFrame.hasOpacity = useOpacity
+        ColorPickerFrame.opacity = a
+        ColorPickerFrame.previousValues = prev
+        ColorPickerFrame.func = changedCallback
+        ColorPickerFrame.opacityFunc = changedCallback
+        ColorPickerFrame.cancelFunc = revertCallback or changedCallback
+        ColorPickerFrame:Hide()
+        ColorPickerFrame:Show()
     else
         D4:MSG("[ShowColorPicker] Missing ColorPicker")
     end
@@ -418,27 +444,39 @@ function D4:AddColorPicker(key, value, func, x, y)
     btn:SetPoint("TOPLEFT", PARENT, "TOPLEFT", x, Y)
     btn:SetText(D4:Trans("LID_" .. key))
     btn:SetScript("OnClick", function()
+        if ColorPickerFrame == nil then
+            D4:MSG("[D4][AddColorPicker] Missing ColorPicker")
+            return
+        end
+
         local r, g, b, a = D4:GetColor(key)
-        if D4:GetWoWBuild() ~= "RETAIL" then a = 1 - a end
-        D4:ShowColorPicker(r, g, b, a, function(restore)
-            local newR, newG, newB, newA
-            if restore then
-                newR, newG, newB, newA = unpack(restore)
-            else
+        local origR, origG, origB, origA = r, g, b, a
+        local legacy = ColorPickerFrame.SetupColorPickerAndShow == nil
+        local opacity = legacy and (1 - a) or a
+        D4:ShowColorPicker(
+            r,
+            g,
+            b,
+            opacity,
+            function()
                 local alpha = 1
                 if ColorPickerFrame.GetColorAlpha then
                     alpha = ColorPickerFrame:GetColorAlpha()
-                else
+                elseif OpacitySliderFrame then
                     alpha = OpacitySliderFrame:GetValue()
                 end
 
-                if D4:GetWoWBuild() ~= "RETAIL" then alpha = 1 - alpha end
-                newA, newR, newG, newB = alpha, ColorPickerFrame:GetColorRGB()
-            end
-
-            D4:SetColor(key, newR, newG, newB, newA)
-            if func then func() end
-        end)
+                if legacy then alpha = 1 - alpha end
+                local newR, newG, newB = ColorPickerFrame:GetColorRGB()
+                D4:SetColor(key, newR, newG, newB, alpha)
+                if func then func() end
+            end,
+            function()
+                D4:SetColor(key, origR, origG, origB, origA)
+                if func then func() end
+            end,
+            true
+        )
     end)
 end
 

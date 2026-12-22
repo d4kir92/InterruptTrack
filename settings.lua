@@ -67,7 +67,7 @@ local function AddCategory(key, level)
 end
 
 local function AddCheckbox(key, default, func, tooltip, added)
-	itset:AddCheckbox({
+	return itset:AddCheckbox({
 		["label"] = "LID_" .. key,
 		["search"] = key,
 		["value"] = GetConfig(key, default),
@@ -81,7 +81,7 @@ local function AddCheckbox(key, default, func, tooltip, added)
 end
 
 local function AddSlider(key, default, min, max, step, decimals, func, added)
-	itset:AddSlider({
+	return itset:AddSlider({
 		["label"] = "LID_" .. key,
 		["search"] = key,
 		["value"] = GetConfig(key, default),
@@ -93,6 +93,42 @@ local function AddSlider(key, default, min, max, step, decimals, func, added)
 		["func"] = function(value)
 			InterruptTrack:SV(InterruptTrackG, key, value)
 			if func then func(value) end
+		end
+	})
+end
+
+local function AddEditbox(key, default, placeholder, maxLetters, func, tooltip, added)
+	return itset:AddEditbox({
+		["label"] = "LID_" .. key,
+		["search"] = key,
+		["value"] = GetConfig(key, default),
+		["placeholder"] = placeholder,
+		["maxLetters"] = maxLetters,
+		["tooltip"] = tooltip,
+		["added"] = added,
+		["func"] = function(value)
+			InterruptTrack:SV(InterruptTrackG, key, value)
+			if func then func(value) end
+		end
+	})
+end
+
+local function AddColorPicker(key, default, hasOpacity, func, added)
+	return itset:AddColorPicker({
+		["label"] = "LID_" .. key,
+		["search"] = key,
+		["value"] = GetConfig(key, default),
+		["hasOpacity"] = hasOpacity,
+		["added"] = added,
+		["func"] = function(r, g, b, a)
+			InterruptTrack:SV(InterruptTrackG, key, {
+				["r"] = r,
+				["g"] = g,
+				["b"] = b,
+				["a"] = a
+			})
+
+			if func then func(r, g, b, a) end
 		end
 	})
 end
@@ -174,10 +210,14 @@ function InterruptTrack:InitSettings()
 		InterruptTrack:SendHello(true)
 		InterruptTrack:RefreshAnnouncer()
 		InterruptTrack:UpdateBars()
+		InterruptTrack:UpdatePlateKickText()
 	end)
 
-	AddCheckbox("ROTATIONSKIPHEALER", true, function() InterruptTrack:UpdateBars() end)
-	AddCheckbox("NAMEPLATEKICKS", true, function() InterruptTrack:UpdatePlateKicks() end)
+	AddCheckbox("ROTATIONSKIPHEALER", true, function()
+		InterruptTrack:UpdateBars()
+		InterruptTrack:UpdatePlateKickText()
+	end)
+
 	AddCheckbox("ANNOUNCEKICKCHAT", false, nil, "LID_ANNOUNCEKICKCHAT_TOOLTIP", "2026-12-21")
 	AddCheckbox("SHOWRAIDMARK", true, function() InterruptTrack:UpdateMarks() end)
 	AddCategory("BAR", 2)
@@ -189,6 +229,26 @@ function InterruptTrack:InitSettings()
 	AddSlider("BARHEIGHT", 24, 10, 60, 1, 0, function() InterruptTrack:ApplyLayout() end)
 	AddSlider("BARSPACING", 2, 0, 20, 1, 0, function() InterruptTrack:ApplyLayout() end)
 	AddSlider("FONTSIZE", math.max(8, math.min(32, math.floor(GetConfig("BARHEIGHT", 24) * 0.5))), 8, 32, 1, 0, function() InterruptTrack:ApplyLayout() end, "2026-12-21")
+	AddCategory("NAMEPLATE", 2)
+	AddCheckbox("NAMEPLATEKICKS", true, function() InterruptTrack:UpdatePlateKicks() end, "LID_NAMEPLATEKICKS_TOOLTIP")
+	local function IsPlateKickTextEnabled()
+		return InterruptTrack:GV(InterruptTrackG, "NAMEPLATEKICKTEXT", true) == true
+	end
+
+	AddCheckbox("NAMEPLATEKICKTEXT", true, function()
+		itset:UpdateDependencies()
+		InterruptTrack:UpdatePlateKickText()
+	end, "LID_NAMEPLATEKICKTEXT_TOOLTIP", "2026-12-22")
+	itset:AddDependency(AddCheckbox("NAMEPLATEKICKTEXTONLYNEXT", true, function() InterruptTrack:UpdatePlateKickText() end, "LID_NAMEPLATEKICKTEXTONLYNEXT_TOOLTIP", "2026-12-22"), IsPlateKickTextEnabled)
+	itset:AddDependency(AddEditbox("NAMEPLATEKICKTEXTCUSTOM", "", "LID_NAMEPLATEKICKTEXTDEFAULT", 40, function() InterruptTrack:UpdatePlateKickText() end, "LID_NAMEPLATEKICKTEXTCUSTOM_TOOLTIP", "2026-12-22"), IsPlateKickTextEnabled)
+	itset:AddDependency(AddSlider("NAMEPLATEKICKTEXTOFFSET", 6, -40, 100, 1, 0, function() InterruptTrack:UpdatePlateKickText() end, "2026-12-22"), IsPlateKickTextEnabled)
+	itset:AddDependency(AddSlider("NAMEPLATEKICKTEXTSIZE", 16, 8, 48, 1, 0, function() InterruptTrack:UpdatePlateKickText() end, "2026-12-22"), IsPlateKickTextEnabled)
+	itset:AddDependency(AddColorPicker("NAMEPLATEKICKTEXTCOLOR", {
+		["r"] = 1,
+		["g"] = 0.2,
+		["b"] = 0.2,
+		["a"] = 1
+	}, false, function() InterruptTrack:UpdatePlateKickText() end, "2026-12-22"), IsPlateKickTextEnabled)
 	AddCategory("VISIBILITY", 2)
 	AddCheckbox("SHOWSOLO", false, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
 	AddCheckbox("SHOWPARTY", true, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
@@ -196,6 +256,7 @@ function InterruptTrack:InitSettings()
 	AddCheckbox("SHOWDUNGEON", true, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
 	AddCheckbox("SHOWPVP", true, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
 	AddCheckbox("ONLYINCOMBAT", false, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
+	itset:UpdateDependencies()
 	itset:ResumeLayout()
 	if itset.HookScript then
 		itset:HookScript("OnShow", function() InterruptTrack:UpdateVisibility() end)

@@ -1001,6 +1001,7 @@ function InterruptTrack:UpdateBars()
 	end
 
 	PK.next = nextKicker
+	InterruptTrack:SyncPlateKickTextState(nextKicker)
 
 	for i, entry in ipairs(entries) do
 		local bar = bars[i]
@@ -1333,6 +1334,254 @@ function InterruptTrack:UpdatePlateKicks()
 	for guid, box in pairs(PK.boxes) do
 		if box.stamp ~= PK.stamp and box:IsShown() then box:Hide() end
 	end
+end
+
+local PT = {
+	["frames"] = {},
+	["shield"] = {},
+	["canShow"] = nil,
+	["cdWakeAt"] = nil,
+	["cdGen"] = 0
+}
+
+local function ClampNumber(value, minVal, maxVal, fallback)
+	value = tonumber(value)
+	if value == nil then return fallback end
+	if value < minVal then return minVal end
+	if value > maxVal then return maxVal end
+	return value
+end
+
+local function GetPlateKickTextLabel()
+	local custom = InterruptTrack:GV(GetDB(), "NAMEPLATEKICKTEXTCUSTOM", "")
+	if type(custom) == "string" then
+		custom = strtrim(custom)
+		if custom ~= "" then return custom end
+	end
+	return InterruptTrack:Trans("LID_NAMEPLATEKICKTEXTDEFAULT")
+end
+
+local function GetPlateKickTextColor()
+	local color = InterruptTrack:GV(GetDB(), "NAMEPLATEKICKTEXTCOLOR", nil)
+	if type(color) ~= "table" then return 1, 0.2, 0.2 end
+	local r = ClampNumber(color.r or color.R or color[1], 0, 1, 1)
+	local g = ClampNumber(color.g or color.G or color[2], 0, 1, 0.2)
+	local b = ClampNumber(color.b or color.B or color[3], 0, 1, 0.2)
+	return r, g, b
+end
+
+local function GetPlateKickTextFrame(unit)
+	local frame = PT.frames[unit]
+	if frame then return frame end
+	frame = CreateFrame("Frame", nil, UIParent)
+	frame:SetSize(1, 1)
+	frame.text = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	frame.text:SetPoint("BOTTOM", frame, "BOTTOM", 0, 0)
+	frame.text:SetJustifyH("CENTER")
+	frame:Hide()
+	PT.frames[unit] = frame
+	return frame
+end
+
+local function CheckCastInterruptible(isChannel, unit, name, _, _, _, _, _, a7, a8)
+	if name == nil then return false, false end
+	local notInterruptible = a8
+	if isChannel then notInterruptible = a7 end
+	if IsSecret(notInterruptible) or (InterruptTrack.CanAccessValue and InterruptTrack:CanAccessValue(notInterruptible) ~= true) then
+		return true, PT.shield[unit] ~= true
+	end
+
+	if type(notInterruptible) == "number" then return true, true end
+	return true, notInterruptible ~= true
+end
+
+local function IsUnitCastingInterruptible(unit)
+	if type(unit) ~= "string" or IsSecret(unit) then return false end
+	if strmatch(unit, "^nameplate%d+$") == nil then return false end
+	if Safe(UnitExists(unit), false) ~= true then return false end
+	if UnitIsDeadOrGhost and Safe(UnitIsDeadOrGhost(unit), false) == true then return false end
+	local ok, hostile = pcall(UnitCanAttack, "player", unit)
+	if ok == false or Safe(hostile, false) ~= true then return false end
+	if UnitCastingInfo then
+		local casting, interruptible = CheckCastInterruptible(false, unit, UnitCastingInfo(unit))
+		if casting then return interruptible end
+	end
+
+	if UnitChannelInfo then
+		local channeling, interruptible = CheckCastInterruptible(true, unit, UnitChannelInfo(unit))
+		if channeling then return interruptible end
+	end
+
+	return false
+end
+
+local function CanShowPlateKickText(fromBars, knownNext)
+	local db = GetDB()
+	if InterruptTrack:GV(db, "NAMEPLATEKICKTEXT", true) ~= true then return false, nil end
+	if InterruptTrack:GV(db, "NAMEPLATEKICKTEXTONLYNEXT", true) ~= true then return true, nil end
+	if UnitIsDeadOrGhost and Safe(UnitIsDeadOrGhost("player"), false) == true then return false, nil end
+	local me = Safe(UnitGUID("player"))
+	if me == nil then return false, nil end
+	local hasReady = false
+	local minRem = nil
+	for i, entry in ipairs(entries) do
+		if fromBars ~= true then entry.remaining, entry.duration = GetRemaining(entry) end
+		if entry.guid == me then
+			if entry.remaining <= 0 then
+				hasReady = true
+			elseif minRem == nil or entry.remaining < minRem then
+				minRem = entry.remaining
+			end
+		end
+	end
+
+	if hasReady == false then return false, minRem end
+	if InterruptTrack:GV(db, "KICKROTATION", true) == true then
+		local nextKicker = knownNext
+		if fromBars ~= true then
+			if IsAnnouncer() == false and syncedNext ~= nil then
+				nextKicker = syncedNext
+			else
+				table.sort(entries, SORTERS["ROTATION"])
+				nextKicker = GetNextInRotation()
+			end
+		end
+
+		return nextKicker == me, nil
+	end
+
+	return true, nil
+end
+
+local function SchedulePlateKickTextCD(delay)
+	if delay == nil or delay <= 0 then return end
+	if InterruptTrack.frame and InterruptTrack.frame:IsShown() then return end
+	local now = GetTime()
+	local wait = delay + 0.05
+	local wakeAt = now + wait
+	if PT.cdWakeAt ~= nil and PT.cdWakeAt > now and PT.cdWakeAt <= wakeAt then return end
+	PT.cdWakeAt = wakeAt
+	PT.cdGen = PT.cdGen + 1
+	local gen = PT.cdGen
+	InterruptTrack:After(wait, function()
+		if PT.cdGen ~= gen then return end
+		PT.cdWakeAt = nil
+		InterruptTrack:UpdatePlateKickText()
+	end, "ITPlateKickTextCD")
+end
+
+local function EvaluatePlateKickText(unit, canShow, minRem)
+	if C_NamePlate == nil or type(unit) ~= "string" or IsSecret(unit) then return end
+	if strmatch(unit, "^nameplate%d+$") == nil then return end
+	local frame = PT.frames[unit]
+	if canShow ~= true then
+		if frame and frame:IsShown() then frame:Hide() end
+		if minRem ~= nil and minRem > 0 and IsUnitCastingInterruptible(unit) then
+			local plate = C_NamePlate.GetNamePlateForUnit(unit)
+			if plate ~= nil and not (plate.IsForbidden and plate:IsForbidden()) then SchedulePlateKickTextCD(minRem) end
+		end
+		return
+	end
+
+	if IsUnitCastingInterruptible(unit) ~= true then
+		if frame and frame:IsShown() then frame:Hide() end
+		return
+	end
+
+	local plate = C_NamePlate.GetNamePlateForUnit(unit)
+	if plate == nil or (plate.IsForbidden and plate:IsForbidden()) then
+		if frame and frame:IsShown() then frame:Hide() end
+		return
+	end
+
+	frame = frame or GetPlateKickTextFrame(unit)
+	local db = GetDB()
+	local offset = math.floor(ClampNumber(InterruptTrack:GV(db, "NAMEPLATEKICKTEXTOFFSET", 6), -40, 100, 6) + 0.5)
+	local size = math.floor(ClampNumber(InterruptTrack:GV(db, "NAMEPLATEKICKTEXTSIZE", 16), 8, 48, 16) + 0.5)
+	local label = GetPlateKickTextLabel()
+	local r, g, b = GetPlateKickTextColor()
+	if frame:GetParent() ~= plate then frame:SetParent(plate) end
+	local level = plate:GetFrameLevel() + 25
+	if frame:GetFrameLevel() ~= level then frame:SetFrameLevel(level) end
+	if frame.lastPlate ~= plate or frame.lastOffset ~= offset then
+		frame.lastPlate = plate
+		frame.lastOffset = offset
+		frame:ClearAllPoints()
+		frame:SetPoint("BOTTOM", plate, "TOP", 0, offset)
+	end
+
+	if frame.lastSize ~= size then
+		frame.lastSize = size
+		InterruptTrack:SetFontSize(frame.text, size, "OUTLINE")
+	end
+
+	if frame.lastR ~= r or frame.lastG ~= g or frame.lastB ~= b then
+		frame.lastR = r
+		frame.lastG = g
+		frame.lastB = b
+		frame.text:SetTextColor(r, g, b, 1)
+	end
+
+	if frame.lastText ~= label then
+		frame.lastText = label
+		frame.text:SetText(label)
+	end
+
+	frame:Show()
+end
+
+function InterruptTrack:UpdatePlateKickText(unit)
+	local canShow, minRem = CanShowPlateKickText()
+	PT.canShow = canShow
+	if unit ~= nil then
+		EvaluatePlateKickText(unit, canShow, minRem)
+		return
+	end
+
+	local seen = {}
+	if C_NamePlate ~= nil then
+		for i, plate in pairs(C_NamePlate.GetNamePlates()) do
+			local token = GetPlateToken(plate)
+			if token and IsSecret(token) == false then
+				seen[token] = true
+				EvaluatePlateKickText(token, canShow, minRem)
+			end
+		end
+	end
+
+	for token, frame in pairs(PT.frames) do
+		if seen[token] ~= true and frame:IsShown() then frame:Hide() end
+	end
+end
+
+function InterruptTrack:SyncPlateKickTextState(knownNext)
+	local canShow = CanShowPlateKickText(true, knownNext)
+	if canShow ~= PT.canShow then InterruptTrack:UpdatePlateKickText() end
+end
+
+function InterruptTrack:OnPlateCastEvent(event, unit)
+	if event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_DEAD" or event == "PLAYER_UNGHOST" or event == "PLAYER_ALIVE" then
+		InterruptTrack:UpdatePlateKickText()
+		return
+	end
+
+	if type(unit) ~= "string" or IsSecret(unit) or strmatch(unit, "^nameplate%d+$") == nil then return end
+	if event == "NAME_PLATE_UNIT_REMOVED" then
+		PT.shield[unit] = nil
+		local frame = PT.frames[unit]
+		if frame and frame:IsShown() then frame:Hide() end
+		return
+	end
+
+	if event == "UNIT_SPELLCAST_NOT_INTERRUPTIBLE" then
+		PT.shield[unit] = true
+	elseif event == "UNIT_SPELLCAST_INTERRUPTIBLE" then
+		PT.shield[unit] = false
+	elseif event == "NAME_PLATE_UNIT_ADDED" or event == "UNIT_SPELLCAST_START" or event == "UNIT_SPELLCAST_CHANNEL_START" or event == "UNIT_SPELLCAST_EMPOWER_START" or event == "UNIT_SPELLCAST_STOP" or event == "UNIT_SPELLCAST_CHANNEL_STOP" or event == "UNIT_SPELLCAST_EMPOWER_STOP" or event == "UNIT_SPELLCAST_INTERRUPTED" then
+		PT.shield[unit] = nil
+	end
+
+	InterruptTrack:UpdatePlateKickText(unit)
 end
 
 local function Transmit(msg, channel)
@@ -1910,6 +2159,32 @@ eventFrame:SetScript("OnEvent", function(sel, event, ...)
 		InterruptTrack:UpdateRoster()
 	end
 end)
+
+local plateCastFrame = CreateFrame("Frame")
+for i, ev in ipairs({
+	"PLAYER_ENTERING_WORLD",
+	"PLAYER_DEAD",
+	"PLAYER_UNGHOST",
+	"PLAYER_ALIVE",
+	"NAME_PLATE_UNIT_ADDED",
+	"NAME_PLATE_UNIT_REMOVED",
+	"UNIT_SPELLCAST_START",
+	"UNIT_SPELLCAST_STOP",
+	"UNIT_SPELLCAST_DELAYED",
+	"UNIT_SPELLCAST_FAILED",
+	"UNIT_SPELLCAST_SUCCEEDED",
+	"UNIT_SPELLCAST_INTERRUPTED",
+	"UNIT_SPELLCAST_CHANNEL_START",
+	"UNIT_SPELLCAST_CHANNEL_STOP",
+	"UNIT_SPELLCAST_INTERRUPTIBLE",
+	"UNIT_SPELLCAST_NOT_INTERRUPTIBLE",
+	"UNIT_SPELLCAST_EMPOWER_START",
+	"UNIT_SPELLCAST_EMPOWER_STOP"
+}) do
+	InterruptTrack:RegisterEvent(plateCastFrame, ev)
+end
+
+plateCastFrame:SetScript("OnEvent", function(sel, event, unit) InterruptTrack:OnPlateCastEvent(event, unit) end)
 
 function InterruptTrack:ToggleDebug()
 	debug = not debug
