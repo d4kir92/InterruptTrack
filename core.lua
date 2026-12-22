@@ -1417,7 +1417,7 @@ end
 
 local function CanShowPlateKickText(fromBars, knownNext)
 	local db = GetDB()
-	if InterruptTrack:GV(db, "NAMEPLATEKICKTEXT", true) ~= true then return false, nil end
+	if InterruptTrack:GV(db, "NAMEPLATEKICKTEXT", false) ~= true then return false, nil end
 	if InterruptTrack:GV(db, "NAMEPLATEKICKTEXTONLYNEXT", true) ~= true then return true, nil end
 	if UnitIsDeadOrGhost and Safe(UnitIsDeadOrGhost("player"), false) == true then return false, nil end
 	local me = Safe(UnitGUID("player"))
@@ -1715,6 +1715,80 @@ local function FindReadyEntryByGUID(guid)
 	return fallback
 end
 
+local function TruncateUTF8(text, maxBytes)
+	if #text <= maxBytes then return text end
+	local cut = maxBytes
+	local nextByte = string.byte(text, cut + 1)
+	if nextByte and nextByte >= 128 and nextByte < 192 then
+		while cut > 0 do
+			local b = string.byte(text, cut)
+			cut = cut - 1
+			if b >= 192 or b < 128 then break end
+		end
+	end
+
+	return string.sub(text, 1, cut)
+end
+
+local function FormatChatPart(template, fallback, vars)
+	local text = nil
+	if type(template) == "string" then
+		template = strtrim(template)
+		if template ~= "" then text = template end
+	end
+
+	if text == nil then text = fallback end
+	if type(text) ~= "string" or text == "" then return nil end
+	local out = string.gsub(text, "{([%a_]+)}", function(key)
+		local val = vars[string.upper(key)]
+		if val ~= nil then return val end
+		return ""
+	end)
+	out = string.gsub(out, "[\r\n]", " ")
+	out = string.gsub(out, "|[cC]%x%x%x%x%x%x%x%x", "")
+	out = string.gsub(out, "|[rRnN]", "")
+	out = string.gsub(out, "|([%a|])", "%1")
+	out = string.gsub(out, "%(%s*%)", "")
+	out = string.gsub(out, "%[%s*%]", "")
+	out = string.gsub(out, "%s+", " ")
+	out = strtrim(out)
+	if out == "" then return nil end
+	return out
+end
+
+function InterruptTrack:FormatAnnounceChat(kickerName, kickerSpell, nowName, nowSpell, nextName, nextSpell)
+	local db = GetDB()
+	local vars = {
+		["KICKER"] = kickerName,
+		["SPELL"] = kickerSpell,
+		["NOW"] = nowName,
+		["NOW_SPELL"] = nowSpell,
+		["NEXT"] = nextName,
+		["NEXT_SPELL"] = nextSpell
+	}
+	local parts = {}
+	if kickerName then
+		local part = FormatChatPart(InterruptTrack:GV(db, "ANNOUNCEKICKMSG", ""), InterruptTrack:Trans("LID_ANNOUNCEKICKMSG_DEFAULT"), vars)
+		if part then tinsert(parts, part) end
+	end
+
+	if nowName then
+		local part = FormatChatPart(InterruptTrack:GV(db, "ANNOUNCENOWMSG", ""), InterruptTrack:Trans("LID_ANNOUNCENOWMSG_DEFAULT"), vars)
+		if part then tinsert(parts, part) end
+	end
+
+	if nextName then
+		local part = FormatChatPart(InterruptTrack:GV(db, "ANNOUNCENEXTMSG", ""), InterruptTrack:Trans("LID_ANNOUNCENEXTMSG_DEFAULT"), vars)
+		if part then tinsert(parts, part) end
+	end
+
+	if #parts == 0 then return nil end
+	local msg = TruncateUTF8(table.concat(parts, " | "), 255)
+	msg = strtrim(msg)
+	if msg == "" then return nil end
+	return msg
+end
+
 function InterruptTrack:AnnounceChat(kickerGUID, kickerSpellID, nowGUID, nextGUID)
 	if InterruptTrack:GV(GetDB(), "ANNOUNCEKICKCHAT", false) ~= true then return end
 	if IsChatRestricted() then return end
@@ -1727,32 +1801,23 @@ function InterruptTrack:AnnounceChat(kickerGUID, kickerSpellID, nowGUID, nextGUI
 	if throttleKey == nil then return end
 	local now = GetTime()
 	if lastChatAnnounce[throttleKey] ~= nil and now - lastChatAnnounce[throttleKey] < CHATANNOUNCECD then return end
-	local parts = {}
 	local kickerEntry = FindEntryByGUID(kickerGUID)
 	local kickerName = kickerEntry and SafeString(kickerEntry.name) or nil
+	local kickerSpell = nil
 	if kickerName then
 		local spellID = Safe(kickerSpellID)
 		if spellID == nil and kickerEntry then spellID = kickerEntry.spellID end
-		local spell = spellID and SafeString(InterruptTrack:GetSpellInfo(spellID)) or nil
-		local part = format(InterruptTrack:Trans("LID_CHATKICKED"), kickerName)
-		if spell then part = part .. " (" .. spell .. ")" end
-		tinsert(parts, part)
+		kickerSpell = spellID and SafeString(InterruptTrack:GetSpellInfo(spellID)) or nil
 	end
 
 	local nowEntry = FindReadyEntryByGUID(nowGUID)
 	local nowName = nowEntry and SafeString(nowEntry.name) or nil
-	if nowName then
-		local nowSpell = nowEntry.spellID and SafeString(InterruptTrack:GetSpellInfo(nowEntry.spellID)) or nil
-		local part = format(InterruptTrack:Trans("LID_CHATKICKNOW"), nowName)
-		if nowSpell then part = part .. " (" .. nowSpell .. ")" end
-		tinsert(parts, part)
-	end
-
+	local nowSpell = nowName and nowEntry.spellID and SafeString(InterruptTrack:GetSpellInfo(nowEntry.spellID)) or nil
 	local nextEntry = FindReadyEntryByGUID(nextGUID)
 	local nextName = nextEntry and SafeString(nextEntry.name) or nil
-	if nextName then tinsert(parts, format(InterruptTrack:Trans("LID_CHATKICKNEXT"), nextName)) end
-	if #parts == 0 then return end
-	local msg = table.concat(parts, " | ")
+	local nextSpell = nextName and nextEntry.spellID and SafeString(InterruptTrack:GetSpellInfo(nextEntry.spellID)) or nil
+	local msg = InterruptTrack:FormatAnnounceChat(kickerName, kickerSpell, nowName, nowSpell, nextName, nextSpell)
+	if msg == nil then return end
 	if SendChatSafe(msg, channel) then
 		lastChatAnnounce[throttleKey] = now
 		InterruptTrack:DEBUG("CHAT ANNOUNCE", msg)

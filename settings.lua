@@ -206,19 +206,6 @@ function InterruptTrack:InitSettings()
 	if InterruptTrack.NAMEPLATEFEATURE == true then AddKeybind("MARKKEY", nil, function() InterruptTrack:ApplyKeybind() end) end
 	AddCategory("DISPLAY")
 	AddDropdown("SORTBY", "ROLE", InterruptTrack:GetSortModes(), function() InterruptTrack:UpdateBars() end)
-	AddCheckbox("KICKROTATION", true, function()
-		InterruptTrack:SendHello(true)
-		InterruptTrack:RefreshAnnouncer()
-		InterruptTrack:UpdateBars()
-		InterruptTrack:UpdatePlateKickText()
-	end)
-
-	AddCheckbox("ROTATIONSKIPHEALER", true, function()
-		InterruptTrack:UpdateBars()
-		InterruptTrack:UpdatePlateKickText()
-	end)
-
-	AddCheckbox("ANNOUNCEKICKCHAT", false, nil, "LID_ANNOUNCEKICKCHAT_TOOLTIP", "2026-12-21")
 	AddCheckbox("SHOWRAIDMARK", true, function() InterruptTrack:UpdateMarks() end)
 	AddCategory("BAR", 2)
 	AddDropdown("BARTEXTURE", "BLIZZARD", InterruptTrack:GetBarTextures(), function()
@@ -229,26 +216,6 @@ function InterruptTrack:InitSettings()
 	AddSlider("BARHEIGHT", 24, 10, 60, 1, 0, function() InterruptTrack:ApplyLayout() end)
 	AddSlider("BARSPACING", 2, 0, 20, 1, 0, function() InterruptTrack:ApplyLayout() end)
 	AddSlider("FONTSIZE", math.max(8, math.min(32, math.floor(GetConfig("BARHEIGHT", 24) * 0.5))), 8, 32, 1, 0, function() InterruptTrack:ApplyLayout() end, "2026-12-21")
-	AddCategory("NAMEPLATE", 2)
-	AddCheckbox("NAMEPLATEKICKS", true, function() InterruptTrack:UpdatePlateKicks() end, "LID_NAMEPLATEKICKS_TOOLTIP")
-	local function IsPlateKickTextEnabled()
-		return InterruptTrack:GV(InterruptTrackG, "NAMEPLATEKICKTEXT", true) == true
-	end
-
-	AddCheckbox("NAMEPLATEKICKTEXT", true, function()
-		itset:UpdateDependencies()
-		InterruptTrack:UpdatePlateKickText()
-	end, "LID_NAMEPLATEKICKTEXT_TOOLTIP", "2026-12-22")
-	itset:AddDependency(AddCheckbox("NAMEPLATEKICKTEXTONLYNEXT", true, function() InterruptTrack:UpdatePlateKickText() end, "LID_NAMEPLATEKICKTEXTONLYNEXT_TOOLTIP", "2026-12-22"), IsPlateKickTextEnabled)
-	itset:AddDependency(AddEditbox("NAMEPLATEKICKTEXTCUSTOM", "", "LID_NAMEPLATEKICKTEXTDEFAULT", 40, function() InterruptTrack:UpdatePlateKickText() end, "LID_NAMEPLATEKICKTEXTCUSTOM_TOOLTIP", "2026-12-22"), IsPlateKickTextEnabled)
-	itset:AddDependency(AddSlider("NAMEPLATEKICKTEXTOFFSET", 6, -40, 100, 1, 0, function() InterruptTrack:UpdatePlateKickText() end, "2026-12-22"), IsPlateKickTextEnabled)
-	itset:AddDependency(AddSlider("NAMEPLATEKICKTEXTSIZE", 16, 8, 48, 1, 0, function() InterruptTrack:UpdatePlateKickText() end, "2026-12-22"), IsPlateKickTextEnabled)
-	itset:AddDependency(AddColorPicker("NAMEPLATEKICKTEXTCOLOR", {
-		["r"] = 1,
-		["g"] = 0.2,
-		["b"] = 0.2,
-		["a"] = 1
-	}, false, function() InterruptTrack:UpdatePlateKickText() end, "2026-12-22"), IsPlateKickTextEnabled)
 	AddCategory("VISIBILITY", 2)
 	AddCheckbox("SHOWSOLO", false, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
 	AddCheckbox("SHOWPARTY", true, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
@@ -256,6 +223,65 @@ function InterruptTrack:InitSettings()
 	AddCheckbox("SHOWDUNGEON", true, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
 	AddCheckbox("SHOWPVP", true, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
 	AddCheckbox("ONLYINCOMBAT", false, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
+	AddCategory("ROTATION")
+	local function IsKickRotationEnabled()
+		return InterruptTrack:GV(InterruptTrackG, "KICKROTATION", true) == true
+	end
+
+	local kickRotationCb = AddCheckbox("KICKROTATION", true, function()
+		itset:UpdateDependencies()
+		InterruptTrack:SendHello(true)
+		InterruptTrack:RefreshAnnouncer()
+		InterruptTrack:UpdateBars()
+		InterruptTrack:UpdatePlateKickText()
+	end)
+	local skipHealerCb = itset:AddDependency(AddCheckbox("ROTATIONSKIPHEALER", true, function()
+		InterruptTrack:UpdateBars()
+		InterruptTrack:UpdatePlateKickText()
+	end), IsKickRotationEnabled)
+	itset:AddRequirement(skipHealerCb, kickRotationCb)
+	AddCategory("CHATANNOUNCE", 2)
+	local function IsAnnounceChatEnabled()
+		return InterruptTrack:GV(InterruptTrackG, "ANNOUNCEKICKCHAT", false) == true
+	end
+
+	local announceChatCb = AddCheckbox("ANNOUNCEKICKCHAT", false, function() itset:UpdateDependencies() end, "LID_ANNOUNCEKICKCHAT_TOOLTIP", "2026-12-21")
+	local announceChatChildren = {
+		AddEditbox("ANNOUNCEKICKMSG", "", "LID_ANNOUNCEKICKMSG_DEFAULT", 120, nil, "LID_ANNOUNCEKICKMSG_TOOLTIP", "2026-12-22"),
+		AddEditbox("ANNOUNCENOWMSG", "", "LID_ANNOUNCENOWMSG_DEFAULT", 120, nil, "LID_ANNOUNCENOWMSG_TOOLTIP", "2026-12-22"),
+		AddEditbox("ANNOUNCENEXTMSG", "", "LID_ANNOUNCENEXTMSG_DEFAULT", 120, nil, "LID_ANNOUNCENEXTMSG_TOOLTIP", "2026-12-22")
+	}
+	for _, child in ipairs(announceChatChildren) do
+		itset:AddDependency(child, IsAnnounceChatEnabled)
+		itset:AddRequirement(child, announceChatCb)
+	end
+	AddCategory("NAMEPLATE")
+	AddCheckbox("NAMEPLATEKICKS", true, function() InterruptTrack:UpdatePlateKicks() end, "LID_NAMEPLATEKICKS_TOOLTIP")
+	AddCategory("KICKTEXT", 2)
+	local function IsPlateKickTextEnabled()
+		return InterruptTrack:GV(InterruptTrackG, "NAMEPLATEKICKTEXT", false) == true
+	end
+
+	local plateKickTextCb = AddCheckbox("NAMEPLATEKICKTEXT", false, function()
+		itset:UpdateDependencies()
+		InterruptTrack:UpdatePlateKickText()
+	end, "LID_NAMEPLATEKICKTEXT_TOOLTIP", "2026-12-22")
+	local plateKickTextChildren = {
+		AddCheckbox("NAMEPLATEKICKTEXTONLYNEXT", true, function() InterruptTrack:UpdatePlateKickText() end, "LID_NAMEPLATEKICKTEXTONLYNEXT_TOOLTIP", "2026-12-22"),
+		AddEditbox("NAMEPLATEKICKTEXTCUSTOM", "", "LID_NAMEPLATEKICKTEXTDEFAULT", 40, function() InterruptTrack:UpdatePlateKickText() end, "LID_NAMEPLATEKICKTEXTCUSTOM_TOOLTIP", "2026-12-22"),
+		AddSlider("NAMEPLATEKICKTEXTOFFSET", 6, -40, 100, 1, 0, function() InterruptTrack:UpdatePlateKickText() end, "2026-12-22"),
+		AddSlider("NAMEPLATEKICKTEXTSIZE", 16, 8, 48, 1, 0, function() InterruptTrack:UpdatePlateKickText() end, "2026-12-22"),
+		AddColorPicker("NAMEPLATEKICKTEXTCOLOR", {
+			["r"] = 1,
+			["g"] = 0.2,
+			["b"] = 0.2,
+			["a"] = 1
+		}, false, function() InterruptTrack:UpdatePlateKickText() end, "2026-12-22")
+	}
+	for _, child in ipairs(plateKickTextChildren) do
+		itset:AddDependency(child, IsPlateKickTextEnabled)
+		itset:AddRequirement(child, plateKickTextCb)
+	end
 	itset:UpdateDependencies()
 	itset:ResumeLayout()
 	if itset.HookScript then
