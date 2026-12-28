@@ -2,12 +2,28 @@
 local _, InterruptTrack = ...
 InterruptTrack:SetAddonOutput()
 local itset = nil
+local spellFilterNotice = nil
+local spellListCat = nil
+local spellListTable = nil
+local spellListToolbar = nil
+local spellImportWindow = nil
 local whatsNew = nil
 local whatsNewPending = false
 local DEFAULT_WIDTH = 580
 local DEFAULT_HEIGHT = 520
 local MIN_WIDTH = 510
 local MIN_HEIGHT = 240
+local SL = {
+	["ROW_HEIGHT"] = 24,
+	["HEADER_HEIGHT"] = 22,
+	["MAX_ROWS"] = 8,
+	["sortKey"] = "name",
+	["ascending"] = true,
+	["scrollOffset"] = 0,
+	["confirmClearGen"] = 0,
+	["confirmClear"] = false,
+	["sorted"] = {}
+}
 function InterruptTrack:ToggleSettings()
 	if itset == nil then return end
 	itset:Toggle()
@@ -15,6 +31,13 @@ end
 
 function InterruptTrack:IsSettingsOpen()
 	return itset ~= nil and itset:IsShown() == true
+end
+
+function InterruptTrack:UpdateSpellFilterNotice()
+	if itset == nil or spellFilterNotice == nil then return end
+	local restricted = InterruptTrack.IsSpellListRestricted ~= nil and InterruptTrack:IsSpellListRestricted() == true
+	if spellFilterNotice.UpdateLabel then spellFilterNotice:UpdateLabel() end
+	itset:SetElementShown(spellFilterNotice, restricted)
 end
 
 local function OnSlash(msg)
@@ -57,12 +80,14 @@ local function GetConfig(key, default)
 	return value
 end
 
-local function AddCategory(key, level)
-	itset:AddCategory({
+local function AddCategory(key, level, collapsed, hideInNav)
+	return itset:AddCategory({
 		["label"] = "LID_" .. key,
 		["key"] = key,
 		["search"] = key,
-		["level"] = level
+		["level"] = level,
+		["collapsed"] = collapsed,
+		["hideInNav"] = hideInNav
 	})
 end
 
@@ -157,6 +182,689 @@ local function AddDropdown(key, default, choices, func, added)
 			if func then func(value) end
 		end
 	})
+end
+
+local function SetSolidTexture(texture, r, g, b, a)
+	if InterruptTrack.UI and InterruptTrack.UI.SetSolidColor then
+		InterruptTrack.UI:SetSolidColor(texture, r, g, b, a)
+	elseif texture.SetColorTexture then
+		texture:SetColorTexture(r, g, b, a)
+	else
+		texture:SetTexture("Interface\\Buttons\\WHITE8X8")
+		texture:SetVertexColor(r, g, b, a)
+	end
+end
+
+local function AddNotice(key, search)
+	local frame = CreateFrame("Frame", nil, itset.content)
+	frame:SetSize(math.max(1, itset.contentWidth - 8), 44)
+	local bg = frame:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints(frame)
+	SetSolidTexture(bg, 0.22, 0.14, 0.02, 0.78)
+	local bar = frame:CreateTexture(nil, "BORDER")
+	bar:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+	bar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
+	bar:SetWidth(3)
+	SetSolidTexture(bar, 0.95, 0.7, 0.15, 1)
+	local icon = frame:CreateTexture(nil, "ARTWORK")
+	icon:SetSize(16, 16)
+	icon:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -8)
+	icon:SetTexture("Interface\\DialogFrame\\UI-Dialog-Icon-AlertNew")
+	local text = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	text:SetPoint("TOPLEFT", frame, "TOPLEFT", 28, -7)
+	text:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -8, -7)
+	text:SetJustifyH("LEFT")
+	text:SetWordWrap(true)
+	text:SetTextColor(1, 0.9, 0.6, 1)
+	local initialText = InterruptTrack:Trans(key)
+	text:SetText(initialText)
+	frame.bg = bg
+	frame.bar = bar
+	frame.icon = icon
+	frame.text = text
+	function frame:OnLayout(width)
+		local textW = math.max(80, (width or 300) - 36)
+		self.text:SetWidth(textW)
+		local h = math.max(36, math.ceil((self.text:GetStringHeight() or 24) + 14))
+		self:SetHeight(h)
+		return h
+	end
+
+	local element = InterruptTrack.UI:Add(itset, frame, 44, initialText, true, search)
+	function frame:UpdateLabel()
+		local newText = InterruptTrack:Trans(key)
+		self.text:SetText(newText)
+		if InterruptTrack.UI and InterruptTrack.UI.SetLabel then InterruptTrack.UI:SetLabel(element, newText) end
+	end
+
+	return frame
+end
+
+local function UpdateSpellListHeader()
+	if spellListCat == nil or spellListCat.Label == nil then return end
+	local count = #InterruptTrack:GetKickSpellList()
+	local label = format("%s (%d)", InterruptTrack:Trans("LID_SPELLLIST"), count)
+	spellListCat.Label:SetText(label)
+	if InterruptTrack.UI and InterruptTrack.UI.SetLabel and spellListCat.element then InterruptTrack.UI:SetLabel(spellListCat.element, label) end
+end
+
+local function CreateImportExportWindow()
+	local win = InterruptTrack:CreateUIWindowFrame("InterruptTrackSpellImportExport", UIParent, InterruptTrack:GetWoWBuild() ~= "RETAIL" and "BasicFrameTemplateWithInset" or nil)
+	win:SetSize(480, 340)
+	win:SetPoint("CENTER")
+	win:SetFrameStrata("DIALOG")
+	win:SetToplevel(true)
+	win:SetMovable(true)
+	win:EnableMouse(true)
+	win:RegisterForDrag("LeftButton")
+	win:SetScript("OnDragStart", win.StartMoving)
+	win:SetScript("OnDragStop", win.StopMovingOrSizing)
+	if win.CloseButton then win.CloseButton:SetScript("OnClick", function() win:Hide() end) end
+	if win.TitleText then win.TitleText:SetText(InterruptTrack:Trans("LID_SPELLLIST_IMPORTEXPORT_TITLE")) end
+	local sf = CreateFrame("ScrollFrame", "InterruptTrackSpellImportExportScroll", win, "UIPanelScrollFrameTemplate")
+	sf:SetPoint("TOPLEFT", win, "TOPLEFT", 14, -30)
+	sf:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -34, 62)
+	local bg = sf:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints(sf)
+	SetSolidTexture(bg, 0.04, 0.04, 0.06, 0.7)
+	local eb = CreateFrame("EditBox", "InterruptTrackSpellImportExportEditBox", sf)
+	eb:SetMultiLine(true)
+	eb:SetAutoFocus(false)
+	eb:SetMaxLetters(0)
+	eb:SetFontObject(ChatFontNormal)
+	eb:SetSize(420, 230)
+	eb:SetScript("OnEscapePressed", function(sel) sel:ClearFocus() end)
+	sf:SetScrollChild(eb)
+	sf:SetScript("OnMouseDown", function() eb:SetFocus() end)
+	local status = win:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	status:SetPoint("BOTTOMLEFT", win, "BOTTOMLEFT", 16, 40)
+	status:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -16, 40)
+	status:SetJustifyH("LEFT")
+	status:SetText("")
+	local exportBtn = CreateFrame("Button", nil, win, "UIPanelButtonTemplate")
+	exportBtn:SetSize(120, 24)
+	exportBtn:SetPoint("BOTTOMLEFT", win, "BOTTOMLEFT", 14, 10)
+	exportBtn:SetText(InterruptTrack:Trans("LID_EXPORT"))
+	exportBtn:SetScript("OnClick", function()
+		local text = InterruptTrack:EncodeSpellListString()
+		if text == nil then return end
+		eb:SetText(text)
+		eb:SetFocus()
+		eb:HighlightText()
+		status:SetTextColor(0.6, 0.9, 1, 1)
+		status:SetText(format(InterruptTrack:Trans("LID_SPELLLIST_EXPORTED"), #InterruptTrack:GetKickSpellList()))
+	end)
+
+	local mergeBtn = CreateFrame("Button", nil, win, "UIPanelButtonTemplate")
+	mergeBtn:SetSize(145, 24)
+	mergeBtn:SetPoint("BOTTOM", win, "BOTTOM", 10, 10)
+	mergeBtn:SetText(InterruptTrack:Trans("LID_IMPORTMERGE"))
+	mergeBtn:SetScript("OnClick", function()
+		local ok, added, skipped = InterruptTrack:ImportSpellListString(eb:GetText(), false)
+		if ok ~= true then
+			status:SetTextColor(1, 0.45, 0.45, 1)
+			status:SetText(InterruptTrack:Trans("LID_IMPORTINVALID"))
+			return
+		end
+
+		InterruptTrack:RefreshSpellListUI()
+		status:SetTextColor(0.55, 0.95, 0.85, 1)
+		status:SetText(format(InterruptTrack:Trans("LID_SPELLLIST_IMPORTED"), added, skipped))
+	end)
+
+	local replaceBtn = CreateFrame("Button", nil, win, "UIPanelButtonTemplate")
+	replaceBtn:SetSize(145, 24)
+	replaceBtn:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -14, 10)
+	replaceBtn:SetText(InterruptTrack:Trans("LID_IMPORTREPLACE"))
+	replaceBtn:SetScript("OnClick", function()
+		local ok, added, skipped = InterruptTrack:ImportSpellListString(eb:GetText(), true)
+		if ok ~= true then
+			status:SetTextColor(1, 0.45, 0.45, 1)
+			status:SetText(InterruptTrack:Trans("LID_IMPORTINVALID"))
+			return
+		end
+
+		InterruptTrack:RefreshSpellListUI()
+		status:SetTextColor(0.55, 0.95, 0.85, 1)
+		status:SetText(format(InterruptTrack:Trans("LID_SPELLLIST_IMPORTED"), added, skipped))
+	end)
+
+	win.EditBox = eb
+	win.Status = status
+	win.ExportBtn = exportBtn
+	win.MergeBtn = mergeBtn
+	win.ReplaceBtn = replaceBtn
+	if not InterruptTrack:IsGamepadUI() and UISpecialFrames and not tContains(UISpecialFrames, "InterruptTrackSpellImportExport") then tinsert(UISpecialFrames, "InterruptTrackSpellImportExport") end
+	win:Hide()
+	return win
+end
+
+function InterruptTrack:ToggleSpellListImportExport()
+	if spellImportWindow == nil then spellImportWindow = CreateImportExportWindow() end
+	if spellImportWindow:IsShown() then
+		spellImportWindow:Hide()
+		return
+	end
+
+	if spellImportWindow.TitleText then spellImportWindow.TitleText:SetText(InterruptTrack:Trans("LID_SPELLLIST_IMPORTEXPORT_TITLE")) end
+	spellImportWindow.ExportBtn:SetText(InterruptTrack:Trans("LID_EXPORT"))
+	spellImportWindow.MergeBtn:SetText(InterruptTrack:Trans("LID_IMPORTMERGE"))
+	spellImportWindow.ReplaceBtn:SetText(InterruptTrack:Trans("LID_IMPORTREPLACE"))
+	local list = InterruptTrack:GetKickSpellList()
+	if #list > 0 then
+		local encoded = InterruptTrack:EncodeSpellListString() or ""
+		spellImportWindow.EditBox:SetText(encoded)
+		spellImportWindow.Status:SetTextColor(0.6, 0.9, 1, 1)
+		spellImportWindow.Status:SetText(format(InterruptTrack:Trans("LID_SPELLLIST_EXPORTED"), #list))
+	else
+		spellImportWindow.EditBox:SetText("")
+		spellImportWindow.Status:SetText("")
+	end
+
+	spellImportWindow:Show()
+	spellImportWindow:Raise()
+	if #list > 0 then
+		spellImportWindow.EditBox:SetFocus()
+		spellImportWindow.EditBox:HighlightText()
+	end
+end
+
+local function BuildSortedSpellRows()
+	wipe(SL.sorted)
+	local list = InterruptTrack:GetKickSpellList()
+	for index, entry in ipairs(list) do
+		local displayName, icon = InterruptTrack:GetKickSpellDisplay(entry)
+		tinsert(SL.sorted, {
+			["index"] = index,
+			["entry"] = entry,
+			["id"] = type(entry.id) == "number" and entry.id or 0,
+			["name"] = displayName,
+			["nameLower"] = strlower(displayName or ""),
+			["icon"] = icon,
+			["enabled"] = entry.enabled ~= false
+		})
+	end
+
+	table.sort(SL.sorted, function(a, b)
+		local av, bv
+		if SL.sortKey == "enabled" then
+			av = a.enabled and 1 or 0
+			bv = b.enabled and 1 or 0
+		elseif SL.sortKey == "id" then
+			av = a.id
+			bv = b.id
+		else
+			av = a.nameLower
+			bv = b.nameLower
+		end
+
+		if av ~= bv then
+			if SL.ascending then return av < bv end
+			return av > bv
+		end
+
+		if a.nameLower ~= b.nameLower then return a.nameLower < b.nameLower end
+		if a.id ~= b.id then return a.id < b.id end
+		return a.index < b.index
+	end)
+
+	return SL.sorted
+end
+
+local function AddSpellListToolbar()
+	local holder = CreateFrame("Frame", nil, itset.content)
+	holder:SetSize(math.max(1, itset.contentWidth - 8), 28)
+	local box = CreateFrame("EditBox", nil, holder, "InputBoxTemplate")
+	box:SetHeight(22)
+	box:SetAutoFocus(false)
+	box:SetMaxLetters(500)
+	local hint = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	hint:SetPoint("LEFT", box, "LEFT", 4, 0)
+	hint:SetPoint("RIGHT", box, "RIGHT", -4, 0)
+	hint:SetJustifyH("LEFT")
+	hint:SetText(InterruptTrack:Trans("LID_NAMEPLATEKICKTEXTSPELLS_PLACEHOLDER"))
+	local function UpdateHint()
+		if box:GetText() == "" then
+			hint:Show()
+		else
+			hint:Hide()
+		end
+	end
+
+	UpdateHint()
+	box:SetScript("OnTextChanged", UpdateHint)
+	box:SetScript("OnEscapePressed", function(sel) sel:ClearFocus() end)
+	local addBtn = CreateFrame("Button", nil, holder, "UIPanelButtonTemplate")
+	addBtn:SetHeight(22)
+	addBtn:SetText(InterruptTrack:Trans("LID_ADD"))
+	local ioBtn = CreateFrame("Button", nil, holder, "UIPanelButtonTemplate")
+	ioBtn:SetHeight(22)
+	ioBtn:SetText(InterruptTrack:Trans("LID_IMPORTEXPORT"))
+	local clearBtn = CreateFrame("Button", nil, holder, "UIPanelButtonTemplate")
+	clearBtn:SetHeight(22)
+	clearBtn:SetText(InterruptTrack:Trans("LID_CLEAR"))
+	local function DoAdd()
+		local added = InterruptTrack:AddKickSpellsFromInput(box:GetText())
+		if added > 0 then
+			box:SetText("")
+			UpdateHint()
+			InterruptTrack:RefreshSpellListUI()
+		end
+
+		box:ClearFocus()
+	end
+
+	addBtn:SetScript("OnClick", DoAdd)
+	box:SetScript("OnEnterPressed", DoAdd)
+	ioBtn:SetScript("OnClick", function() InterruptTrack:ToggleSpellListImportExport() end)
+	clearBtn:SetScript("OnClick", function()
+		if #InterruptTrack:GetKickSpellList() == 0 then return end
+		if SL.confirmClear ~= true then
+			SL.confirmClear = true
+			SL.confirmClearGen = SL.confirmClearGen + 1
+			local gen = SL.confirmClearGen
+			clearBtn:SetText(InterruptTrack:Trans("LID_CONFIRM"))
+			InterruptTrack:After(3, function()
+				if SL.confirmClearGen ~= gen then return end
+				SL.confirmClear = false
+				clearBtn:SetText(InterruptTrack:Trans("LID_CLEAR"))
+			end, "ITClearSpellConfirm")
+			return
+		end
+
+		SL.confirmClear = false
+		SL.confirmClearGen = SL.confirmClearGen + 1
+		clearBtn:SetText(InterruptTrack:Trans("LID_CLEAR"))
+		InterruptTrack:ClearKickSpells()
+		InterruptTrack:RefreshSpellListUI()
+	end)
+
+	box:HookScript("OnEnter", function(sel)
+		GameTooltip:SetOwner(sel, "ANCHOR_RIGHT")
+		GameTooltip:SetText(InterruptTrack:Trans("LID_NAMEPLATEKICKTEXTSPELLS_TOOLTIP"), 1, 1, 1, 1, true)
+		GameTooltip:Show()
+	end)
+	box:HookScript("OnLeave", function(sel) if GameTooltip:GetOwner() == sel then GameTooltip:Hide() end end)
+	if itset.SkinEditBox then itset:SkinEditBox(box, false) end
+	if itset.SkinButton then
+		itset:SkinButton(addBtn)
+		itset:SkinButton(ioBtn)
+		itset:SkinButton(clearBtn)
+	end
+
+	holder.box = box
+	holder.hint = hint
+	holder.addBtn = addBtn
+	holder.ioBtn = ioBtn
+	holder.clearBtn = clearBtn
+	function holder:OnLayout(width)
+		local totalW = math.max(200, width or 340)
+		local clearW = 64
+		local ioW = 104
+		local addW = 54
+		local gap = 6
+		local boxW = math.max(70, totalW - clearW - ioW - addW - gap * 3 - 6)
+		box:ClearAllPoints()
+		box:SetPoint("LEFT", holder, "LEFT", 4, 0)
+		box:SetWidth(boxW)
+		addBtn:ClearAllPoints()
+		addBtn:SetPoint("LEFT", box, "RIGHT", gap, 0)
+		addBtn:SetWidth(addW)
+		ioBtn:ClearAllPoints()
+		ioBtn:SetPoint("LEFT", addBtn, "RIGHT", gap, 0)
+		ioBtn:SetWidth(ioW)
+		clearBtn:ClearAllPoints()
+		clearBtn:SetPoint("LEFT", ioBtn, "RIGHT", gap, 0)
+		clearBtn:SetWidth(clearW)
+		return 28
+	end
+
+	function holder:SetEnabled(value)
+		local enabled = value == true
+		if box.SetEnabled then
+			box:SetEnabled(enabled)
+		elseif enabled then
+			box:Enable()
+		else
+			box:Disable()
+		end
+
+		box:EnableMouse(enabled)
+		if not enabled then box:ClearFocus() end
+		addBtn:SetEnabled(enabled)
+		ioBtn:SetEnabled(enabled)
+		clearBtn:SetEnabled(enabled)
+	end
+
+	local element = InterruptTrack.UI:Add(itset, holder, 28, InterruptTrack:Trans("LID_NAMEPLATEKICKTEXTSPELLS"), true, "NAMEPLATEKICKTEXTSPELLS SPELLLIST EXPORT IMPORT")
+	function holder:UpdateLabel()
+		hint:SetText(InterruptTrack:Trans("LID_NAMEPLATEKICKTEXTSPELLS_PLACEHOLDER"))
+		addBtn:SetText(InterruptTrack:Trans("LID_ADD"))
+		ioBtn:SetText(InterruptTrack:Trans("LID_IMPORTEXPORT"))
+		clearBtn:SetText(SL.confirmClear and InterruptTrack:Trans("LID_CONFIRM") or InterruptTrack:Trans("LID_CLEAR"))
+		if InterruptTrack.UI and InterruptTrack.UI.SetLabel then InterruptTrack.UI:SetLabel(element, InterruptTrack:Trans("LID_NAMEPLATEKICKTEXTSPELLS")) end
+	end
+
+	return holder
+end
+
+local function AddSpellListTable()
+	local frame = CreateFrame("Frame", nil, itset.content)
+	frame:SetSize(math.max(1, itset.contentWidth - 8), 60)
+	local bg = frame:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints(frame)
+	SetSolidTexture(bg, 0.05, 0.06, 0.08, 0.55)
+	local topBorder = frame:CreateTexture(nil, "BORDER")
+	topBorder:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+	topBorder:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
+	topBorder:SetHeight(1)
+	SetSolidTexture(topBorder, 0.35, 0.35, 0.38, 0.65)
+	local botBorder = frame:CreateTexture(nil, "BORDER")
+	botBorder:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
+	botBorder:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
+	botBorder:SetHeight(1)
+	SetSolidTexture(botBorder, 0.35, 0.35, 0.38, 0.65)
+	local header = CreateFrame("Frame", nil, frame)
+	header:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
+	header:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -1, -1)
+	header:SetHeight(SL.HEADER_HEIGHT)
+	local headBg = header:CreateTexture(nil, "BACKGROUND")
+	headBg:SetAllPoints(header)
+	SetSolidTexture(headBg, 0.12, 0.13, 0.16, 0.85)
+	local function MakeHeaderBtn(key, labelKey, justify)
+		local btn = CreateFrame("Button", nil, header)
+		btn:SetHeight(SL.HEADER_HEIGHT)
+		btn.label = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		btn.label:SetPoint("LEFT", btn, "LEFT", 4, 0)
+		btn.label:SetPoint("RIGHT", btn, "RIGHT", -4, 0)
+		btn.label:SetJustifyH(justify or "LEFT")
+		local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+		hl:SetAllPoints(btn)
+		SetSolidTexture(hl, 1, 1, 1, 0.08)
+		btn.sortKey = key
+		btn.labelKey = labelKey
+		btn:SetScript("OnClick", function()
+			if SL.sortKey == key then
+				SL.ascending = not SL.ascending
+			else
+				SL.sortKey = key
+				SL.ascending = key ~= "enabled"
+			end
+
+			InterruptTrack:RefreshSpellListUI()
+		end)
+
+		return btn
+	end
+
+	local hActive = MakeHeaderBtn("enabled", "LID_SPELLLIST_ACTIVE", "CENTER")
+	local hID = MakeHeaderBtn("id", "LID_SPELLLIST_ID", "LEFT")
+	local hSpell = MakeHeaderBtn("name", "LID_SPELLLIST_SPELL", "LEFT")
+	local scrollTrack = CreateFrame("Frame", nil, frame)
+	scrollTrack:SetWidth(6)
+	local scrollTrackBg = scrollTrack:CreateTexture(nil, "BACKGROUND")
+	scrollTrackBg:SetAllPoints(scrollTrack)
+	SetSolidTexture(scrollTrackBg, 0.15, 0.16, 0.2, 0.6)
+	local scrollThumb = scrollTrack:CreateTexture(nil, "OVERLAY")
+	SetSolidTexture(scrollThumb, 0.65, 0.68, 0.75, 0.85)
+	scrollTrack:Hide()
+	local emptyText = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	emptyText:SetPoint("TOPLEFT", frame, "TOPLEFT", 10, -(SL.HEADER_HEIGHT + 8))
+	emptyText:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -10, -(SL.HEADER_HEIGHT + 8))
+	emptyText:SetJustifyH("CENTER")
+	emptyText:SetText(InterruptTrack:Trans("LID_SPELLLIST_EMPTY"))
+	local rows = {}
+	for i = 1, SL.MAX_ROWS do
+		local row = CreateFrame("Frame", nil, frame)
+		row:SetHeight(SL.ROW_HEIGHT)
+		row:EnableMouse(true)
+		local rBg = row:CreateTexture(nil, "BACKGROUND")
+		rBg:SetAllPoints(row)
+		if i % 2 == 0 then
+			SetSolidTexture(rBg, 1, 1, 1, 0.03)
+		else
+			SetSolidTexture(rBg, 0, 0, 0, 0.08)
+		end
+
+		local rHl = row:CreateTexture(nil, "ARTWORK")
+		rHl:SetAllPoints(row)
+		SetSolidTexture(rHl, 1, 1, 1, 0.07)
+		rHl:Hide()
+		local cb = InterruptTrack:CreateCheckButton(nil, row)
+		cb:SetSize(18, 18)
+		cb:SetPoint("LEFT", row, "LEFT", 8, 0)
+		if itset.SkinCheckButton then itset:SkinCheckButton(cb) end
+		cb:SetScript("OnClick", function(sel)
+			if row.realIndex == nil then return end
+			InterruptTrack:ToggleKickSpell(row.realIndex, sel:GetChecked() and true or false)
+			InterruptTrack:RefreshSpellListUI()
+		end)
+
+		local idText = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		idText:SetJustifyH("LEFT")
+		idText:SetWordWrap(false)
+		local icon = row:CreateTexture(nil, "ARTWORK")
+		icon:SetSize(16, 16)
+		icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+		local nameText = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		nameText:SetJustifyH("LEFT")
+		nameText:SetWordWrap(false)
+		local delBtn = CreateFrame("Button", nil, row)
+		delBtn:SetSize(20, 20)
+		delBtn.text = delBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+		delBtn.text:SetPoint("CENTER", delBtn, "CENTER", 0, 0)
+		delBtn.text:SetText("x")
+		delBtn.text:SetTextColor(1, 0.45, 0.45, 1)
+		local delHl = delBtn:CreateTexture(nil, "HIGHLIGHT")
+		delHl:SetAllPoints(delBtn)
+		SetSolidTexture(delHl, 1, 0.3, 0.3, 0.2)
+		delBtn:SetScript("OnClick", function()
+			if row.realIndex == nil then return end
+			InterruptTrack:RemoveKickSpell(row.realIndex)
+			InterruptTrack:RefreshSpellListUI()
+		end)
+
+		delBtn:SetScript("OnEnter", function(sel)
+			GameTooltip:SetOwner(sel, "ANCHOR_RIGHT")
+			GameTooltip:SetText(InterruptTrack:Trans("LID_REMOVE"), 1, 1, 1)
+			GameTooltip:Show()
+		end)
+		delBtn:SetScript("OnLeave", function(sel) if GameTooltip:GetOwner() == sel then GameTooltip:Hide() end end)
+		row:SetScript("OnEnter", function(sel)
+			rHl:Show()
+			if sel.entry == nil then return end
+			GameTooltip:SetOwner(sel, "ANCHOR_RIGHT")
+			if type(sel.entry.id) == "number" and sel.entry.id > 0 and GameTooltip.SetSpellByID then
+				GameTooltip:SetSpellByID(sel.entry.id)
+			else
+				GameTooltip:SetText(sel.displayName or "", 1, 1, 1)
+			end
+
+			GameTooltip:Show()
+		end)
+		row:SetScript("OnLeave", function(sel)
+			rHl:Hide()
+			if GameTooltip:GetOwner() == sel then GameTooltip:Hide() end
+		end)
+		row.check = cb
+		row.idText = idText
+		row.icon = icon
+		row.nameText = nameText
+		row.delBtn = delBtn
+		row:Hide()
+		rows[i] = row
+	end
+
+	frame:EnableMouseWheel(true)
+	frame:SetScript("OnMouseWheel", function(sel, delta)
+		if sel.isDisabled then return end
+		local total = #SL.sorted
+		local maxOffset = math.max(0, total - SL.MAX_ROWS)
+		if maxOffset <= 0 then return end
+		local nextOffset = SL.scrollOffset - (delta > 0 and 1 or -1)
+		if nextOffset < 0 then nextOffset = 0 end
+		if nextOffset > maxOffset then nextOffset = maxOffset end
+		if nextOffset ~= SL.scrollOffset then
+			SL.scrollOffset = nextOffset
+			frame:RenderRows()
+		end
+	end)
+
+	frame.headers = {hActive, hID, hSpell}
+	frame.rows = rows
+	frame.emptyText = emptyText
+	frame.scrollTrack = scrollTrack
+	frame.scrollThumb = scrollThumb
+	frame.lastWidth = 340
+	function frame:UpdateHeaderLabels()
+		for i, btn in ipairs(self.headers) do
+			local base = InterruptTrack:Trans(btn.labelKey)
+			if SL.sortKey == btn.sortKey then
+				local arrow = SL.ascending and " ^" or " v"
+				btn.label:SetText(base .. arrow)
+			else
+				btn.label:SetText(base)
+			end
+		end
+	end
+
+	function frame:LayoutColumns(width)
+		local w = math.max(200, width or self.lastWidth or 340)
+		self.lastWidth = w
+		local needScroll = #SL.sorted > SL.MAX_ROWS
+		local scrollW = needScroll and 10 or 0
+		local activeW = 36
+		local idW = 64
+		local delW = 24
+		local spellW = math.max(60, w - activeW - idW - delW - scrollW - 8)
+		hActive:ClearAllPoints()
+		hActive:SetPoint("LEFT", header, "LEFT", 0, 0)
+		hActive:SetWidth(activeW)
+		hID:ClearAllPoints()
+		hID:SetPoint("LEFT", hActive, "RIGHT", 0, 0)
+		hID:SetWidth(idW)
+		hSpell:ClearAllPoints()
+		hSpell:SetPoint("LEFT", hID, "RIGHT", 0, 0)
+		hSpell:SetWidth(spellW)
+		for i, row in ipairs(rows) do
+			row:ClearAllPoints()
+			row:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -(SL.HEADER_HEIGHT + 1 + (i - 1) * SL.ROW_HEIGHT))
+			row:SetWidth(math.max(100, w - scrollW - 2))
+			row.idText:ClearAllPoints()
+			row.idText:SetPoint("LEFT", row, "LEFT", activeW + 4, 0)
+			row.idText:SetWidth(idW - 8)
+			row.icon:ClearAllPoints()
+			row.icon:SetPoint("LEFT", row, "LEFT", activeW + idW + 4, 0)
+			row.nameText:ClearAllPoints()
+			row.nameText:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
+			row.nameText:SetWidth(math.max(40, spellW - 26))
+			row.delBtn:ClearAllPoints()
+			row.delBtn:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+		end
+
+		if needScroll then
+			local bodyH = SL.MAX_ROWS * SL.ROW_HEIGHT
+			scrollTrack:ClearAllPoints()
+			scrollTrack:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -3, -(SL.HEADER_HEIGHT + 2))
+			scrollTrack:SetHeight(math.max(20, bodyH - 2))
+			scrollTrack:Show()
+		else
+			scrollTrack:Hide()
+		end
+	end
+
+	function frame:RenderRows()
+		local sorted = BuildSortedSpellRows()
+		local total = #sorted
+		local maxOffset = math.max(0, total - SL.MAX_ROWS)
+		if SL.scrollOffset > maxOffset then SL.scrollOffset = maxOffset end
+		if SL.scrollOffset < 0 then SL.scrollOffset = 0 end
+		self:UpdateHeaderLabels()
+		self:LayoutColumns(self.lastWidth)
+		if total == 0 then
+			emptyText:SetText(InterruptTrack:Trans("LID_SPELLLIST_EMPTY"))
+			emptyText:Show()
+		else
+			emptyText:Hide()
+		end
+
+		local visible = math.min(total, SL.MAX_ROWS)
+		for i = 1, SL.MAX_ROWS do
+			local row = rows[i]
+			local item = sorted[SL.scrollOffset + i]
+			if item ~= nil then
+				row.realIndex = item.index
+				row.entry = item.entry
+				row.displayName = item.name
+				row.check:SetChecked(item.enabled)
+				row.idText:SetText(item.id > 0 and tostring(item.id) or "-")
+				row.icon:SetTexture(item.icon)
+				row.nameText:SetText(item.name)
+				local alpha = item.enabled and 1 or 0.45
+				row.idText:SetAlpha(alpha)
+				row.icon:SetAlpha(alpha)
+				row.nameText:SetAlpha(alpha)
+				row:Show()
+			else
+				row.realIndex = nil
+				row.entry = nil
+				row.displayName = nil
+				row:Hide()
+			end
+		end
+
+		if total > SL.MAX_ROWS then
+			local trackH = math.max(20, SL.MAX_ROWS * SL.ROW_HEIGHT - 2)
+			local thumbH = math.max(18, math.floor(trackH * (SL.MAX_ROWS / total)))
+			local travel = math.max(0, trackH - thumbH)
+			local ratio = maxOffset > 0 and (SL.scrollOffset / maxOffset) or 0
+			scrollThumb:ClearAllPoints()
+			scrollThumb:SetPoint("TOPLEFT", scrollTrack, "TOPLEFT", 0, -math.floor(travel * ratio))
+			scrollThumb:SetSize(6, thumbH)
+		end
+
+		local bodyH = total == 0 and 30 or (visible * SL.ROW_HEIGHT)
+		local totalH = SL.HEADER_HEIGHT + bodyH + 4
+		self:SetHeight(totalH)
+		return totalH
+	end
+
+	function frame:OnLayout(width)
+		self.lastWidth = width
+		return self:RenderRows()
+	end
+
+	function frame:SetEnabled(value)
+		local enabled = value == true
+		self.isDisabled = not enabled
+		for i, row in ipairs(rows) do
+			row.check:SetEnabled(enabled)
+			row.delBtn:SetEnabled(enabled)
+		end
+
+		for i, btn in ipairs(self.headers) do
+			btn:SetEnabled(enabled)
+		end
+	end
+
+	local element = InterruptTrack.UI:Add(itset, frame, 56, InterruptTrack:Trans("LID_SPELLLIST"), true, "NAMEPLATEKICKTEXTSPELLFILTER NAMEPLATEKICKTEXTSPELLS SPELLLIST")
+	function frame:UpdateLabel()
+		self:RenderRows()
+		if InterruptTrack.UI and InterruptTrack.UI.SetLabel then InterruptTrack.UI:SetLabel(element, InterruptTrack:Trans("LID_SPELLLIST")) end
+	end
+
+	return frame
+end
+
+function InterruptTrack:RefreshSpellListUI()
+	UpdateSpellListHeader()
+	if spellListTable ~= nil then
+		local h = spellListTable:RenderRows()
+		if spellListTable.uiElement and spellListTable.uiElement.height ~= h then
+			spellListTable.uiElement.height = h
+			if itset then itset:Layout() end
+		end
+	end
 end
 
 function InterruptTrack:InitSettings()
@@ -262,30 +970,61 @@ function InterruptTrack:InitSettings()
 		return InterruptTrack:GV(InterruptTrackG, "NAMEPLATEKICKTEXT", false) == true
 	end
 
+	local function IsPlateKickSpellFilterEnabled()
+		return IsPlateKickTextEnabled() and InterruptTrack:GV(InterruptTrackG, "NAMEPLATEKICKTEXTSPELLFILTER", false) == true
+	end
+
 	local plateKickTextCb = AddCheckbox("NAMEPLATEKICKTEXT", false, function()
 		itset:UpdateDependencies()
 		InterruptTrack:UpdatePlateKickText()
 	end, "LID_NAMEPLATEKICKTEXT_TOOLTIP", "2026-12-22")
-	local plateKickTextChildren = {
-		AddCheckbox("NAMEPLATEKICKTEXTONLYNEXT", true, function() InterruptTrack:UpdatePlateKickText() end, "LID_NAMEPLATEKICKTEXTONLYNEXT_TOOLTIP", "2026-12-22"),
-		AddEditbox("NAMEPLATEKICKTEXTCUSTOM", "", "LID_NAMEPLATEKICKTEXTDEFAULT", 40, function() InterruptTrack:UpdatePlateKickText() end, "LID_NAMEPLATEKICKTEXTCUSTOM_TOOLTIP", "2026-12-22"),
-		AddSlider("NAMEPLATEKICKTEXTOFFSET", 6, -40, 100, 1, 0, function() InterruptTrack:UpdatePlateKickText() end, "2026-12-22"),
-		AddSlider("NAMEPLATEKICKTEXTSIZE", 16, 8, 48, 1, 0, function() InterruptTrack:UpdatePlateKickText() end, "2026-12-22"),
-		AddColorPicker("NAMEPLATEKICKTEXTCOLOR", {
-			["r"] = 1,
-			["g"] = 0.2,
-			["b"] = 0.2,
-			["a"] = 1
-		}, false, function() InterruptTrack:UpdatePlateKickText() end, "2026-12-22")
-	}
+	local onlyNextCb = AddCheckbox("NAMEPLATEKICKTEXTONLYNEXT", true, function() InterruptTrack:UpdatePlateKickText() end, "LID_NAMEPLATEKICKTEXTONLYNEXT_TOOLTIP", "2026-12-22")
+	local customTextEdit = AddEditbox("NAMEPLATEKICKTEXTCUSTOM", "", "LID_NAMEPLATEKICKTEXTDEFAULT", 40, function() InterruptTrack:UpdatePlateKickText() end, "LID_NAMEPLATEKICKTEXTCUSTOM_TOOLTIP", "2026-12-22")
+	local offsetSlider = AddSlider("NAMEPLATEKICKTEXTOFFSET", 6, -40, 100, 1, 0, function() InterruptTrack:UpdatePlateKickText() end, "2026-12-22")
+	local sizeSlider = AddSlider("NAMEPLATEKICKTEXTSIZE", 16, 8, 48, 1, 0, function() InterruptTrack:UpdatePlateKickText() end, "2026-12-22")
+	local colorPicker = AddColorPicker("NAMEPLATEKICKTEXTCOLOR", {
+		["r"] = 1,
+		["g"] = 0.2,
+		["b"] = 0.2,
+		["a"] = 1
+	}, false, function() InterruptTrack:UpdatePlateKickText() end, "2026-12-22")
+	local spellFilterCb = AddCheckbox("NAMEPLATEKICKTEXTSPELLFILTER", false, function()
+		itset:UpdateDependencies()
+		InterruptTrack:UpdatePlateKickText()
+	end, "LID_NAMEPLATEKICKTEXTSPELLFILTER_TOOLTIP", "2026-12-28")
+	spellFilterNotice = AddNotice("LID_NAMEPLATEKICKTEXTSPELLFILTER_SECRET", "NAMEPLATEKICKTEXTSPELLFILTER NAMEPLATEKICKTEXTSPELLS")
+	if spellFilterNotice.uiElement then spellFilterNotice.uiElement.depth = (spellFilterNotice.uiElement.depth or 0) + 1 end
+	itset:AddRequirement(spellFilterNotice, plateKickTextCb)
+	local plateKickTextChildren = {onlyNextCb, customTextEdit, offsetSlider, sizeSlider, colorPicker, spellFilterCb}
 	for _, child in ipairs(plateKickTextChildren) do
 		itset:AddDependency(child, IsPlateKickTextEnabled)
 		itset:AddRequirement(child, plateKickTextCb)
 	end
+
+	spellListCat = AddCategory("SPELLLIST", 3, true, true)
+	function spellListCat:UpdateLabel()
+		UpdateSpellListHeader()
+	end
+
+	spellListToolbar = AddSpellListToolbar()
+	spellListTable = AddSpellListTable()
+	for _, child in ipairs({spellListToolbar, spellListTable}) do
+		itset:AddDependency(child, IsPlateKickSpellFilterEnabled, 0)
+		itset:AddRequirement(child, plateKickTextCb)
+		itset:AddRequirement(child, spellFilterCb)
+	end
+
 	itset:UpdateDependencies()
+	InterruptTrack:UpdateSpellFilterNotice()
+	InterruptTrack:RefreshSpellListUI()
 	itset:ResumeLayout()
 	if itset.HookScript then
-		itset:HookScript("OnShow", function() InterruptTrack:UpdateVisibility() end)
+		itset:HookScript("OnShow", function()
+			InterruptTrack:UpdateVisibility()
+			if InterruptTrack.ProbeSpellListRestriction then InterruptTrack:ProbeSpellListRestriction() end
+			InterruptTrack:UpdateSpellFilterNotice()
+			InterruptTrack:RefreshSpellListUI()
+		end)
 		itset:HookScript("OnHide", function() InterruptTrack:UpdateVisibility() end)
 	end
 end

@@ -365,6 +365,8 @@ function InterruptTrack:OnTargetChanged()
 	for guid, icon in pairs(PK.icons) do
 		icon.waitTarget = nil
 	end
+
+	if InterruptTrack.ProbeTargetSpellSecret then InterruptTrack:ProbeTargetSpellSecret() end
 end
 
 local function DebugValue(value)
@@ -1341,8 +1343,433 @@ local PT = {
 	["shield"] = {},
 	["canShow"] = nil,
 	["cdWakeAt"] = nil,
-	["cdGen"] = 0
+	["cdGen"] = 0,
+	["spellDirty"] = true,
+	["spellIDs"] = {},
+	["spellNames"] = {},
+	["spellHasEntries"] = false,
+	["enemyCastSecret"] = nil,
+	["probedSecret"] = nil,
+	["lastRestricted"] = nil,
+	["EXPORT_PREFIX"] = "!IT1!",
+	["EXPORT_PLAIN_PREFIX"] = "!IT1P!",
+	["B64_CHARS"] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 }
+
+PT.B64_MAP = {}
+for i = 1, #PT.B64_CHARS do
+	PT.B64_MAP[string.sub(PT.B64_CHARS, i, i)] = i - 1
+end
+
+PT.Base64Encode = function(data)
+	local chars = PT.B64_CHARS
+	local out = {}
+	local len = #data
+	local i = 1
+	while i <= len do
+		local b1 = string.byte(data, i) or 0
+		local b2 = string.byte(data, i + 1)
+		local b3 = string.byte(data, i + 2)
+		local n = b1 * 65536 + (b2 or 0) * 256 + (b3 or 0)
+		local c1 = math.floor(n / 262144) % 64
+		local c2 = math.floor(n / 4096) % 64
+		local c3 = math.floor(n / 64) % 64
+		local c4 = n % 64
+		out[#out + 1] = string.sub(chars, c1 + 1, c1 + 1)
+		out[#out + 1] = string.sub(chars, c2 + 1, c2 + 1)
+		if b2 ~= nil then
+			out[#out + 1] = string.sub(chars, c3 + 1, c3 + 1)
+		else
+			out[#out + 1] = "="
+		end
+
+		if b3 ~= nil then
+			out[#out + 1] = string.sub(chars, c4 + 1, c4 + 1)
+		else
+			out[#out + 1] = "="
+		end
+
+		i = i + 3
+	end
+
+	return table.concat(out)
+end
+
+PT.Base64Decode = function(data)
+	if type(data) ~= "string" then return nil end
+	local len = #data
+	if len == 0 or len % 4 ~= 0 then return nil end
+	local map = PT.B64_MAP
+	local out = {}
+	local i = 1
+	while i <= len do
+		local s1 = string.sub(data, i, i)
+		local s2 = string.sub(data, i + 1, i + 1)
+		local s3 = string.sub(data, i + 2, i + 2)
+		local s4 = string.sub(data, i + 3, i + 3)
+		local v1 = map[s1]
+		local v2 = map[s2]
+		if v1 == nil or v2 == nil then return nil end
+		local pad3 = s3 == "="
+		local pad4 = s4 == "="
+		if pad3 and not pad4 then return nil end
+		local v3 = pad3 and 0 or map[s3]
+		local v4 = pad4 and 0 or map[s4]
+		if v3 == nil or v4 == nil then return nil end
+		local n = v1 * 262144 + v2 * 4096 + v3 * 64 + v4
+		out[#out + 1] = string.char(math.floor(n / 65536) % 256)
+		if not pad3 then out[#out + 1] = string.char(math.floor(n / 256) % 256) end
+		if not pad4 then out[#out + 1] = string.char(n % 256) end
+		i = i + 4
+	end
+
+	return table.concat(out)
+end
+
+PT.CanUseEncodingUtil = function()
+	return C_EncodingUtil ~= nil and C_EncodingUtil.SerializeCBOR ~= nil and C_EncodingUtil.DeserializeCBOR ~= nil and C_EncodingUtil.CompressString ~= nil and C_EncodingUtil.DecompressString ~= nil and C_EncodingUtil.EncodeBase64 ~= nil and C_EncodingUtil.DecodeBase64 ~= nil
+end
+
+PT.ResolveKnownSpellMeta = function(spellID)
+	if type(spellID) ~= "number" or spellID <= 0 then return nil, nil end
+	local name, _, icon = InterruptTrack:GetSpellInfo(spellID)
+	name = SafeString(name)
+	if name == nil and C_Spell and C_Spell.GetSpellName then
+		local ok, resolved = pcall(C_Spell.GetSpellName, spellID)
+		if ok then name = SafeString(resolved) end
+	end
+
+	if IsSecret(icon) or (InterruptTrack.CanAccessValue and InterruptTrack:CanAccessValue(icon) ~= true) then icon = nil end
+	if icon == nil and C_Spell and C_Spell.GetSpellTexture then
+		local ok, tex = pcall(C_Spell.GetSpellTexture, spellID)
+		if ok and IsSecret(tex) == false and (InterruptTrack.CanAccessValue == nil or InterruptTrack:CanAccessValue(tex) == true) then icon = tex end
+	end
+
+	return name, icon
+end
+
+PT.NormalizeSpellEntry = function(id, name, enabled)
+	local numID = tonumber(id)
+	if numID ~= nil then
+		numID = math.floor(numID)
+		if numID <= 0 then numID = nil end
+	end
+
+	local cleanName = nil
+	if type(name) == "string" then
+		cleanName = strtrim(name)
+		if cleanName == "" then cleanName = nil end
+	end
+
+	if numID ~= nil then
+		if cleanName == nil then cleanName = PT.ResolveKnownSpellMeta(numID) end
+		return {
+			["id"] = numID,
+			["name"] = cleanName,
+			["enabled"] = enabled ~= false
+		}
+	end
+
+	if cleanName == nil then return nil end
+	return {
+		["name"] = cleanName,
+		["enabled"] = enabled ~= false
+	}
+end
+
+PT.SpellEntryKey = function(entry)
+	if type(entry) ~= "table" then return nil end
+	if type(entry.id) == "number" and entry.id > 0 then return "id:" .. tostring(entry.id) end
+	if type(entry.name) == "string" and entry.name ~= "" then return "name:" .. strlower(entry.name) end
+	return nil
+end
+
+function InterruptTrack:InvalidateSpellFilter()
+	PT.spellDirty = true
+end
+
+function InterruptTrack:GetKickSpellList()
+	local db = GetDB()
+	if type(db["NAMEPLATEKICKTEXTSPELLLIST"]) ~= "table" then
+		db["NAMEPLATEKICKTEXTSPELLLIST"] = {}
+		local legacy = db["NAMEPLATEKICKTEXTSPELLS"]
+		if type(legacy) == "string" and strtrim(legacy) ~= "" then
+			db["NAMEPLATEKICKTEXTSPELLS"] = nil
+			InterruptTrack:AddKickSpellsFromInput(legacy, true)
+		end
+	end
+
+	return db["NAMEPLATEKICKTEXTSPELLLIST"]
+end
+
+function InterruptTrack:GetKickSpellDisplay(entry)
+	if type(entry) ~= "table" then return "", FALLBACKICON end
+	if type(entry.id) == "number" and entry.id > 0 then
+		local liveName, liveIcon = PT.ResolveKnownSpellMeta(entry.id)
+		local display = liveName or entry.name or ("#" .. tostring(entry.id))
+		if liveName ~= nil and entry.name ~= liveName then entry.name = liveName end
+		return display, liveIcon or FALLBACKICON
+	end
+
+	return entry.name or "", FALLBACKICON
+end
+
+function InterruptTrack:AddKickSpellsFromInput(raw, silent)
+	if type(raw) ~= "string" then return 0, 0 end
+	local list = InterruptTrack:GetKickSpellList()
+	local existing = {}
+	for i, entry in ipairs(list) do
+		local key = PT.SpellEntryKey(entry)
+		if key then existing[key] = true end
+	end
+
+	local added = 0
+	local skipped = 0
+	for token in string.gmatch(raw, "[^,;\r\n]+") do
+		token = strtrim(token)
+		if token ~= "" then
+			local entry = nil
+			if strmatch(token, "^%d+$") then
+				entry = PT.NormalizeSpellEntry(tonumber(token), nil, true)
+			else
+				entry = PT.NormalizeSpellEntry(nil, token, true)
+			end
+
+			if entry ~= nil then
+				local key = PT.SpellEntryKey(entry)
+				if key and existing[key] ~= true then
+					existing[key] = true
+					tinsert(list, entry)
+					added = added + 1
+				else
+					skipped = skipped + 1
+				end
+			else
+				skipped = skipped + 1
+			end
+		end
+	end
+
+	if added > 0 then
+		InterruptTrack:InvalidateSpellFilter()
+		if silent ~= true then InterruptTrack:UpdatePlateKickText() end
+	end
+
+	return added, skipped
+end
+
+function InterruptTrack:ToggleKickSpell(index, enabled)
+	local list = InterruptTrack:GetKickSpellList()
+	local entry = list[index]
+	if entry == nil then return false end
+	entry.enabled = enabled == true
+	InterruptTrack:InvalidateSpellFilter()
+	InterruptTrack:UpdatePlateKickText()
+	return true
+end
+
+function InterruptTrack:RemoveKickSpell(index)
+	local list = InterruptTrack:GetKickSpellList()
+	if list[index] == nil then return false end
+	table.remove(list, index)
+	InterruptTrack:InvalidateSpellFilter()
+	InterruptTrack:UpdatePlateKickText()
+	return true
+end
+
+function InterruptTrack:ClearKickSpells()
+	local list = InterruptTrack:GetKickSpellList()
+	wipe(list)
+	InterruptTrack:InvalidateSpellFilter()
+	InterruptTrack:UpdatePlateKickText()
+end
+
+function InterruptTrack:EncodeSpellListString()
+	local list = InterruptTrack:GetKickSpellList()
+	local clean = {}
+	for i, entry in ipairs(list) do
+		local norm = PT.NormalizeSpellEntry(entry.id, entry.name, entry.enabled)
+		if norm ~= nil then tinsert(clean, norm) end
+	end
+
+	if PT.CanUseEncodingUtil() then
+		local ok, result = pcall(function()
+			local data = C_EncodingUtil.SerializeCBOR({
+				["V"] = 1,
+				["SPELLS"] = clean
+			})
+
+			return PT.EXPORT_PREFIX .. C_EncodingUtil.EncodeBase64(C_EncodingUtil.CompressString(data))
+		end)
+
+		if ok and type(result) == "string" then return result end
+	end
+
+	local lines = {"V=1"}
+	for i, entry in ipairs(clean) do
+		local flag = entry.enabled == false and "0" or "1"
+		local idStr = entry.id and tostring(entry.id) or ""
+		local nameStr = entry.name and gsub(gsub(entry.name, "|", " "), "[\r\n]", " ") or ""
+		lines[#lines + 1] = flag .. "|" .. idStr .. "|" .. nameStr
+	end
+
+	return PT.EXPORT_PLAIN_PREFIX .. PT.Base64Encode(table.concat(lines, "\n"))
+end
+
+function InterruptTrack:DecodeSpellListString(text)
+	if type(text) ~= "string" then return nil end
+	text = gsub(text, "%s", "")
+	if text == "" then return nil end
+	local decoded = nil
+	if string.sub(text, 1, #PT.EXPORT_PREFIX) == PT.EXPORT_PREFIX then
+		if not PT.CanUseEncodingUtil() then return nil end
+		local ok, result = pcall(function()
+			local data = C_EncodingUtil.DecompressString(C_EncodingUtil.DecodeBase64(string.sub(text, #PT.EXPORT_PREFIX + 1)))
+			return C_EncodingUtil.DeserializeCBOR(data)
+		end)
+
+		if not ok or type(result) ~= "table" or type(result["SPELLS"]) ~= "table" then return nil end
+		decoded = {}
+		for i, rawEntry in ipairs(result["SPELLS"]) do
+			if type(rawEntry) ~= "table" then return nil end
+			local norm = PT.NormalizeSpellEntry(rawEntry.id, rawEntry.name, rawEntry.enabled)
+			if norm ~= nil then tinsert(decoded, norm) end
+		end
+
+		return decoded
+	elseif string.sub(text, 1, #PT.EXPORT_PLAIN_PREFIX) == PT.EXPORT_PLAIN_PREFIX then
+		local raw = PT.Base64Decode(string.sub(text, #PT.EXPORT_PLAIN_PREFIX + 1))
+		if type(raw) ~= "string" or string.sub(raw, 1, 3) ~= "V=1" then return nil end
+		decoded = {}
+		local first = true
+		for line in string.gmatch(raw, "[^\r\n]+") do
+			if first then
+				first = false
+			else
+				local flag, idStr, nameStr = strmatch(line, "^([01])|(%d*)|(.*)$")
+				if flag == nil then return nil end
+				local norm = PT.NormalizeSpellEntry(idStr ~= "" and tonumber(idStr) or nil, nameStr ~= "" and nameStr or nil, flag == "1")
+				if norm ~= nil then tinsert(decoded, norm) end
+			end
+		end
+
+		return decoded
+	end
+
+	return nil
+end
+
+function InterruptTrack:ImportSpellListString(text, replace)
+	local decoded = InterruptTrack:DecodeSpellListString(text)
+	if decoded == nil then return false, 0, 0 end
+	local list = InterruptTrack:GetKickSpellList()
+	if replace == true then wipe(list) end
+	local existing = {}
+	for i, entry in ipairs(list) do
+		local key = PT.SpellEntryKey(entry)
+		if key then existing[key] = true end
+	end
+
+	local added = 0
+	local skipped = 0
+	for i, entry in ipairs(decoded) do
+		local key = PT.SpellEntryKey(entry)
+		if key and existing[key] ~= true then
+			existing[key] = true
+			tinsert(list, entry)
+			added = added + 1
+		else
+			skipped = skipped + 1
+		end
+	end
+
+	InterruptTrack:InvalidateSpellFilter()
+	InterruptTrack:UpdatePlateKickText()
+	return true, added, skipped
+end
+
+PT.ParseSpellFilter = function()
+	if PT.spellDirty ~= true then return PT.spellIDs, PT.spellNames, PT.spellHasEntries end
+	PT.spellDirty = false
+	wipe(PT.spellIDs)
+	wipe(PT.spellNames)
+	PT.spellHasEntries = false
+	local list = InterruptTrack:GetKickSpellList()
+	for i, entry in ipairs(list) do
+		if type(entry) == "table" and entry.enabled ~= false then
+			if type(entry.id) == "number" and entry.id > 0 then
+				PT.spellIDs[entry.id] = true
+				PT.spellHasEntries = true
+			elseif type(entry.name) == "string" and entry.name ~= "" then
+				PT.spellNames[strlower(entry.name)] = true
+				PT.spellHasEntries = true
+			end
+		end
+	end
+
+	return PT.spellIDs, PT.spellNames, PT.spellHasEntries
+end
+
+PT.ExtractReadableCast = function(name, spellID)
+	local readableName = SafeString(name)
+	local readableID = nil
+	if spellID ~= nil and IsSecret(spellID) == false and (InterruptTrack.CanAccessValue == nil or InterruptTrack:CanAccessValue(spellID) == true) and type(spellID) == "number" then readableID = spellID end
+	if readableName == nil and spellID ~= nil and C_Spell and C_Spell.GetSpellName then
+		local ok, resolved = pcall(C_Spell.GetSpellName, spellID)
+		if ok then readableName = SafeString(resolved) end
+	end
+
+	return readableID, readableName
+end
+
+PT.NotifyRestrictionChange = function()
+	local restricted = InterruptTrack:IsSpellListRestricted()
+	if PT.lastRestricted ~= restricted then
+		PT.lastRestricted = restricted
+		if InterruptTrack.UpdateSpellFilterNotice then InterruptTrack:UpdateSpellFilterNotice() end
+	end
+
+	return restricted
+end
+
+PT.RecordEnemyCastSecrecy = function(isSecret)
+	local val = isSecret == true
+	if PT.enemyCastSecret == val then return end
+	PT.enemyCastSecret = val
+	PT.NotifyRestrictionChange()
+end
+
+PT.IsHostileUnit = function(unit)
+	if type(unit) ~= "string" or IsSecret(unit) then return false end
+	if Safe(UnitExists(unit), false) ~= true then return false end
+	local ok, hostile = pcall(UnitCanAttack, "player", unit)
+	return ok == true and Safe(hostile, false) == true
+end
+
+PT.MatchesSpellFilter = function(readableID, readableName)
+	if InterruptTrack:GV(GetDB(), "NAMEPLATEKICKTEXTSPELLFILTER", false) ~= true then return true end
+	local ids, names, hasEntries = PT.ParseSpellFilter()
+	if hasEntries ~= true then return true end
+	if readableID == nil and readableName == nil then return true end
+	if readableID ~= nil and ids[readableID] == true then return true end
+	if readableName ~= nil and names[strlower(readableName)] == true then return true end
+	return false
+end
+
+function InterruptTrack:IsSpellListRestricted()
+	if PT.enemyCastSecret ~= nil then return PT.enemyCastSecret == true end
+	if C_Secrets == nil then return false end
+	local hasRestrictions = nil
+	if C_Secrets.HasSecretRestrictions then
+		local ok, res = pcall(C_Secrets.HasSecretRestrictions)
+		if ok and res ~= nil and IsSecret(res) == false and (InterruptTrack.CanAccessValue == nil or InterruptTrack:CanAccessValue(res) == true) then hasRestrictions = res == true end
+	end
+
+	if hasRestrictions == false then return false end
+	if PT.probedSecret ~= nil then return PT.probedSecret == true end
+	if hasRestrictions == true then return true end
+	return InterruptTrack:IsForever() == true or (InterruptTrack.GetWoWBuild ~= nil and InterruptTrack:GetWoWBuild() == "RETAIL")
+end
 
 local function ClampNumber(value, minVal, maxVal, fallback)
 	value = tonumber(value)
@@ -1383,16 +1810,83 @@ local function GetPlateKickTextFrame(unit)
 	return frame
 end
 
-local function CheckCastInterruptible(isChannel, unit, name, _, _, _, _, _, a7, a8)
-	if name == nil then return false, false end
+local function CheckCastInterruptible(isChannel, unit, name, _, _, _, _, _, a7, a8, a9)
+	if name == nil then return false, false, nil, nil end
 	local notInterruptible = a8
-	if isChannel then notInterruptible = a7 end
-	if IsSecret(notInterruptible) or (InterruptTrack.CanAccessValue and InterruptTrack:CanAccessValue(notInterruptible) ~= true) then
-		return true, PT.shield[unit] ~= true
+	local spellID = a9
+	if isChannel then
+		notInterruptible = a7
+		spellID = a8
 	end
 
-	if type(notInterruptible) == "number" then return true, true end
-	return true, notInterruptible ~= true
+	if IsSecret(notInterruptible) or (InterruptTrack.CanAccessValue and InterruptTrack:CanAccessValue(notInterruptible) ~= true) then return true, PT.shield[unit] ~= true, name, spellID end
+	if type(notInterruptible) == "number" then
+		if isChannel == false and type(a7) == "boolean" then return true, a7 ~= true, name, notInterruptible end
+		return true, true, name, notInterruptible
+	end
+
+	return true, notInterruptible ~= true, name, spellID
+end
+
+PT.ProbeUnitCastSecret = function(unit)
+	if PT.IsHostileUnit(unit) ~= true then return nil end
+	if UnitCastingInfo then
+		local casting, _, name, spellID = CheckCastInterruptible(false, unit, UnitCastingInfo(unit))
+		if casting then
+			local readableID, readableName = PT.ExtractReadableCast(name, spellID)
+			PT.RecordEnemyCastSecrecy(readableID == nil and readableName == nil)
+			return PT.enemyCastSecret
+		end
+	end
+
+	if UnitChannelInfo then
+		local channeling, _, name, spellID = CheckCastInterruptible(true, unit, UnitChannelInfo(unit))
+		if channeling then
+			local readableID, readableName = PT.ExtractReadableCast(name, spellID)
+			PT.RecordEnemyCastSecrecy(readableID == nil and readableName == nil)
+			return PT.enemyCastSecret
+		end
+	end
+
+	if C_Secrets and C_Secrets.ShouldUnitSpellCastingBeSecret then
+		local ok, sec = pcall(C_Secrets.ShouldUnitSpellCastingBeSecret, unit)
+		if ok and sec ~= nil and IsSecret(sec) == false and (InterruptTrack.CanAccessValue == nil or InterruptTrack:CanAccessValue(sec) == true) then
+			local val = sec == true
+			if PT.probedSecret ~= val then
+				PT.probedSecret = val
+				PT.NotifyRestrictionChange()
+			end
+
+			return val
+		end
+	end
+
+	return nil
+end
+
+function InterruptTrack:ProbeTargetSpellSecret()
+	return PT.ProbeUnitCastSecret("target")
+end
+
+function InterruptTrack:ProbeSpellListRestriction()
+	local res = PT.ProbeUnitCastSecret("target")
+	if res == nil and C_NamePlate then
+		for i, plate in pairs(C_NamePlate.GetNamePlates()) do
+			local token = GetPlateToken(plate)
+			if token and IsSecret(token) == false then
+				res = PT.ProbeUnitCastSecret(token)
+				if res ~= nil then break end
+			end
+		end
+	end
+
+	return PT.NotifyRestrictionChange()
+end
+
+function InterruptTrack:ResetSpellListProbe()
+	PT.enemyCastSecret = nil
+	PT.probedSecret = nil
+	return InterruptTrack:ProbeSpellListRestriction()
 end
 
 local function IsUnitCastingInterruptible(unit)
@@ -1403,13 +1897,23 @@ local function IsUnitCastingInterruptible(unit)
 	local ok, hostile = pcall(UnitCanAttack, "player", unit)
 	if ok == false or Safe(hostile, false) ~= true then return false end
 	if UnitCastingInfo then
-		local casting, interruptible = CheckCastInterruptible(false, unit, UnitCastingInfo(unit))
-		if casting then return interruptible end
+		local casting, interruptible, name, spellID = CheckCastInterruptible(false, unit, UnitCastingInfo(unit))
+		if casting then
+			local readableID, readableName = PT.ExtractReadableCast(name, spellID)
+			PT.RecordEnemyCastSecrecy(readableID == nil and readableName == nil)
+			if interruptible ~= true then return false end
+			return PT.MatchesSpellFilter(readableID, readableName)
+		end
 	end
 
 	if UnitChannelInfo then
-		local channeling, interruptible = CheckCastInterruptible(true, unit, UnitChannelInfo(unit))
-		if channeling then return interruptible end
+		local channeling, interruptible, name, spellID = CheckCastInterruptible(true, unit, UnitChannelInfo(unit))
+		if channeling then
+			local readableID, readableName = PT.ExtractReadableCast(name, spellID)
+			PT.RecordEnemyCastSecrecy(readableID == nil and readableName == nil)
+			if interruptible ~= true then return false end
+			return PT.MatchesSpellFilter(readableID, readableName)
+		end
 	end
 
 	return false
@@ -1560,7 +2064,13 @@ function InterruptTrack:SyncPlateKickTextState(knownNext)
 end
 
 function InterruptTrack:OnPlateCastEvent(event, unit)
-	if event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_DEAD" or event == "PLAYER_UNGHOST" or event == "PLAYER_ALIVE" then
+	if event == "PLAYER_ENTERING_WORLD" then
+		InterruptTrack:ResetSpellListProbe()
+		InterruptTrack:UpdatePlateKickText()
+		return
+	end
+
+	if event == "PLAYER_DEAD" or event == "PLAYER_UNGHOST" or event == "PLAYER_ALIVE" then
 		InterruptTrack:UpdatePlateKickText()
 		return
 	end
@@ -1579,6 +2089,7 @@ function InterruptTrack:OnPlateCastEvent(event, unit)
 		PT.shield[unit] = false
 	elseif event == "NAME_PLATE_UNIT_ADDED" or event == "UNIT_SPELLCAST_START" or event == "UNIT_SPELLCAST_CHANNEL_START" or event == "UNIT_SPELLCAST_EMPOWER_START" or event == "UNIT_SPELLCAST_STOP" or event == "UNIT_SPELLCAST_CHANNEL_STOP" or event == "UNIT_SPELLCAST_EMPOWER_STOP" or event == "UNIT_SPELLCAST_INTERRUPTED" then
 		PT.shield[unit] = nil
+		if event == "NAME_PLATE_UNIT_ADDED" and PT.enemyCastSecret == nil and PT.probedSecret == nil then PT.ProbeUnitCastSecret(unit) end
 	end
 
 	InterruptTrack:UpdatePlateKickText(unit)
@@ -2003,6 +2514,7 @@ function InterruptTrack:CheckSecrets()
 
 	InterruptTrack:MSG("plate count", count)
 	InterruptTrack:MSG("group", tostring(IsInGroup()), "| instance group", tostring(IsInInstanceGroup()), "| messages blocked", tostring(msgBlocked))
+	InterruptTrack:MSG("spell list restricted", tostring(InterruptTrack:IsSpellListRestricted()), "| observed", tostring(PT.enemyCastSecret), "| probed", tostring(PT.probedSecret))
 	for i, unit in ipairs(UNITS) do
 		if Safe(UnitExists(unit), false) then
 			local name = Safe(UnitName(unit), unit)
@@ -2184,6 +2696,7 @@ InterruptTrack:RegisterEvent(eventFrame, "PLAYER_REGEN_DISABLED")
 InterruptTrack:RegisterEvent(eventFrame, "PLAYER_REGEN_ENABLED")
 eventFrame:SetScript("OnEvent", function(sel, event, ...)
 	if event == "ZONE_CHANGED_NEW_AREA" then
+		InterruptTrack:ResetSpellListProbe()
 		InterruptTrack:UpdateVisibility()
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		InterruptTrack:UpdateVisibility(true)
