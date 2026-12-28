@@ -1,4 +1,3 @@
--- By D4KiR
 local _, InterruptTrack = ...
 InterruptTrack:SetAddonOutput()
 local itset = nil
@@ -7,19 +6,12 @@ local spellListCat = nil
 local spellListTable = nil
 local spellListToolbar = nil
 local spellImportWindow = nil
-local designDropdown = nil
 local whatsNew = nil
 local whatsNewPending = false
 local DEFAULT_WIDTH = 700
 local DEFAULT_HEIGHT = 540
 local MIN_WIDTH = 580
 local MIN_HEIGHT = 300
-local VALID_DESIGNS = {
-	["modern"] = true,
-	["materialdark"] = true,
-	["materiallight"] = true,
-	["forever"] = true
-}
 local SL = {
 	["ROW_HEIGHT"] = 24,
 	["HEADER_HEIGHT"] = 22,
@@ -205,14 +197,8 @@ local function SetSolidTexture(texture, r, g, b, a)
 	end
 end
 
-function InterruptTrack:GetDesign()
-	local value = GetConfig("DESIGN", "modern")
-	if type(value) ~= "string" or VALID_DESIGNS[value] ~= true then value = "modern" end
-	return value
-end
-
 local function ApplyCustomControlsTheme()
-	local design = InterruptTrack:GetDesign()
+	local design = InterruptTrack.GetDesign and InterruptTrack:GetDesign() or "modern"
 	local p = InterruptTrack.GetUIPalette and InterruptTrack:GetUIPalette(design) or nil
 	local isLight = design == "materiallight"
 	if spellFilterNotice ~= nil then
@@ -258,16 +244,6 @@ local function ApplyCustomControlsTheme()
 			row.nameText:SetTextColor(txtCol[1], txtCol[2], txtCol[3], 1)
 		end
 	end
-end
-
-function InterruptTrack:SetDesign(value)
-	if type(value) ~= "string" or VALID_DESIGNS[value] ~= true then value = "modern" end
-	InterruptTrackG = InterruptTrackG or {}
-	InterruptTrack:SV(InterruptTrackG, "DESIGN", value)
-	if InterruptTrack.SetUIDesign ~= nil then InterruptTrack:SetUIDesign(value) end
-	if itset ~= nil and itset.SetDesign ~= nil then itset:SetDesign(value) end
-	if designDropdown ~= nil and designDropdown.SetValue ~= nil and designDropdown.value ~= value then designDropdown:SetValue(value) end
-	ApplyCustomControlsTheme()
 end
 
 local function AddNotice(key, search)
@@ -950,8 +926,14 @@ function InterruptTrack:RefreshSpellListUI()
 end
 
 function InterruptTrack:InitSettings()
+	InterruptTrack:InitLanguage({
+		["getDB"] = function() return InterruptTrackG end
+	})
+	local design = InterruptTrack:InitAddonDesign({
+		["getDB"] = function() return InterruptTrackG end,
+		["onChange"] = function() ApplyCustomControlsTheme() end
+	})
 	local title = format("|T%s:16:16:0:0|t InterruptTrack v%s", InterruptTrack:GetAddonIcon(), InterruptTrack:GetVersion())
-	local design = InterruptTrack:GetDesign()
 	itset = InterruptTrack:CreateUIWindow({
 		["name"] = "InterruptTrackSettings",
 		["pTab"] = {"CENTER"},
@@ -980,6 +962,7 @@ function InterruptTrack:InitSettings()
 			["since"] = "2026-12-21",
 			["getSettings"] = function() return itset end
 		})
+		InterruptTrack.WhatsNew = whatsNew
 	end
 
 	itset:SuspendLayout()
@@ -1097,21 +1080,15 @@ function InterruptTrack:InitSettings()
 	end
 
 	AddCategory("GENERAL", 1, nil, nil, "LID_GENERAL_DESC", "Interface\\Icons\\Trade_Engineering", "LID_NAV_ADDON")
-	designDropdown = AddDropdown("DESIGN", "modern", {
-		{["value"] = "modern", ["label"] = "LID_DESIGNMODERN"},
-		{["value"] = "materialdark", ["label"] = "LID_DESIGNMATERIALDARK"},
-		{["value"] = "materiallight", ["label"] = "LID_DESIGNMATERIALLIGHT"},
-		{["value"] = "forever", ["label"] = "LID_DESIGNFOREVER"}
-	}, function(value) InterruptTrack:SetDesign(value) end, "2026-12-28")
-	AddCheckbox("MMBTN", true, function(value)
-		if value then
-			InterruptTrack:ShowMMBtn("InterruptTrack")
-		else
-			InterruptTrack:HideMMBtn("InterruptTrack")
-		end
-	end)
-
-	if whatsNew then whatsNew:AddSettingsCheckbox(itset, "2026-12-21") end
+	itset:AddAddonGeneralSettings({
+		["getDB"] = function() return InterruptTrackG end,
+		["designAdded"] = "2026-12-28",
+		["mmBtnName"] = "InterruptTrack",
+		["mmBtnDefault"] = true,
+		["compAdded"] = "2026-12-28",
+		["whatsNew"] = whatsNew,
+		["whatsNewAdded"] = "2026-12-21",
+	})
 
 	itset:UpdateDependencies()
 	InterruptTrack:UpdateSpellFilterNotice()
@@ -1174,6 +1151,7 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
 				InterruptTrack:MSG(InterruptTrack:Trans("LID_MINIMAPBUTTONISNOWHIDDEN"))
 				InterruptTrack:HideMMBtn("InterruptTrack")
 			end,
+			["addoncompEnabled"] = InterruptTrack:GV(InterruptTrackG, "ADDONCOMPARTMENT", true),
 			["dbkey"] = "MMBTN"
 		})
 	elseif event == "PLAYER_ENTERING_WORLD" then
