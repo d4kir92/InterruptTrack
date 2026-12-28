@@ -7,12 +7,19 @@ local spellListCat = nil
 local spellListTable = nil
 local spellListToolbar = nil
 local spellImportWindow = nil
+local designDropdown = nil
 local whatsNew = nil
 local whatsNewPending = false
-local DEFAULT_WIDTH = 580
-local DEFAULT_HEIGHT = 520
-local MIN_WIDTH = 510
-local MIN_HEIGHT = 240
+local DEFAULT_WIDTH = 700
+local DEFAULT_HEIGHT = 540
+local MIN_WIDTH = 580
+local MIN_HEIGHT = 300
+local VALID_DESIGNS = {
+	["modern"] = true,
+	["materialdark"] = true,
+	["materiallight"] = true,
+	["forever"] = true
+}
 local SL = {
 	["ROW_HEIGHT"] = 24,
 	["HEADER_HEIGHT"] = 22,
@@ -80,14 +87,17 @@ local function GetConfig(key, default)
 	return value
 end
 
-local function AddCategory(key, level, collapsed, hideInNav)
+local function AddCategory(key, level, collapsed, hideInNav, desc, navIcon, navSection)
 	return itset:AddCategory({
 		["label"] = "LID_" .. key,
 		["key"] = key,
 		["search"] = key,
 		["level"] = level,
 		["collapsed"] = collapsed,
-		["hideInNav"] = hideInNav
+		["hideInNav"] = hideInNav,
+		["desc"] = desc,
+		["navIcon"] = navIcon,
+		["navSection"] = navSection
 	})
 end
 
@@ -171,7 +181,7 @@ local function AddKeybind(key, default, func)
 end
 
 local function AddDropdown(key, default, choices, func, added)
-	itset:AddDropdown({
+	return itset:AddDropdown({
 		["label"] = "LID_" .. key,
 		["search"] = key,
 		["value"] = GetConfig(key, default),
@@ -193,6 +203,71 @@ local function SetSolidTexture(texture, r, g, b, a)
 		texture:SetTexture("Interface\\Buttons\\WHITE8X8")
 		texture:SetVertexColor(r, g, b, a)
 	end
+end
+
+function InterruptTrack:GetDesign()
+	local value = GetConfig("DESIGN", "modern")
+	if type(value) ~= "string" or VALID_DESIGNS[value] ~= true then value = "modern" end
+	return value
+end
+
+local function ApplyCustomControlsTheme()
+	local design = InterruptTrack:GetDesign()
+	local p = InterruptTrack.GetUIPalette and InterruptTrack:GetUIPalette(design) or nil
+	local isLight = design == "materiallight"
+	if spellFilterNotice ~= nil then
+		if isLight then
+			SetSolidTexture(spellFilterNotice.bg, 0.36, 0.25, 0.06, 0.92)
+			SetSolidTexture(spellFilterNotice.bar, 0.95, 0.68, 0.12, 1)
+			spellFilterNotice.text:SetTextColor(1, 0.95, 0.8, 1)
+		else
+			SetSolidTexture(spellFilterNotice.bg, 0.22, 0.14, 0.02, 0.78)
+			SetSolidTexture(spellFilterNotice.bar, 0.95, 0.7, 0.15, 1)
+			spellFilterNotice.text:SetTextColor(1, 0.9, 0.6, 1)
+		end
+	end
+
+	if spellListTable ~= nil then
+		local bgCol = p and p.cardBg or {0.05, 0.06, 0.08, 0.55}
+		local borderCol = p and p.cardBorder or {0.35, 0.35, 0.38, 0.65}
+		local headCol = p and p.cardHead or {0.12, 0.13, 0.16, 0.85}
+		local headTxt = p and (p.sectionText or p.labelText) or {1, 0.82, 0}
+		local rowEven = p and p.rowEven or {1, 1, 1, 0.03}
+		local rowOdd = p and p.rowOdd or {0, 0, 0, 0.08}
+		local rowHover = p and p.rowHover or {1, 1, 1, 0.07}
+		local txtCol = p and p.text or {1, 1, 1}
+		local mutedCol = p and p.muted or {0.65, 0.65, 0.65}
+		local trackCol = p and p.trackBg or {0.15, 0.16, 0.2, 0.6}
+		local thumbCol = p and p.scrollThumb or {0.65, 0.68, 0.75, 0.85}
+		if spellListTable.bg then SetSolidTexture(spellListTable.bg, bgCol[1], bgCol[2], bgCol[3], bgCol[4] or 0.85) end
+		if spellListTable.topBorder then SetSolidTexture(spellListTable.topBorder, borderCol[1], borderCol[2], borderCol[3], borderCol[4] or 0.85) end
+		if spellListTable.botBorder then SetSolidTexture(spellListTable.botBorder, borderCol[1], borderCol[2], borderCol[3], borderCol[4] or 0.85) end
+		if spellListTable.headBg then SetSolidTexture(spellListTable.headBg, headCol[1], headCol[2], headCol[3], headCol[4] or 0.95) end
+		if spellListTable.scrollTrackBg then SetSolidTexture(spellListTable.scrollTrackBg, trackCol[1], trackCol[2], trackCol[3], trackCol[4] or 0.8) end
+		if spellListTable.scrollThumb then SetSolidTexture(spellListTable.scrollThumb, thumbCol[1], thumbCol[2], thumbCol[3], thumbCol[4] or 0.9) end
+		if spellListTable.emptyText then spellListTable.emptyText:SetTextColor(mutedCol[1], mutedCol[2], mutedCol[3], 1) end
+		for i, btn in ipairs(spellListTable.headers or {}) do
+			btn.label:SetTextColor(headTxt[1], headTxt[2], headTxt[3], 1)
+		end
+
+		for i, row in ipairs(spellListTable.rows or {}) do
+			local rc = (i % 2 == 0) and rowEven or rowOdd
+			if row.rBg then SetSolidTexture(row.rBg, rc[1], rc[2], rc[3], rc[4] or 0.6) end
+			if row.rHl then SetSolidTexture(row.rHl, rowHover[1], rowHover[2], rowHover[3], rowHover[4] or 0.35) end
+			row.idText:SetTextColor(txtCol[1], txtCol[2], txtCol[3], 1)
+			row.nameText:SetTextColor(txtCol[1], txtCol[2], txtCol[3], 1)
+		end
+	end
+end
+
+function InterruptTrack:SetDesign(value)
+	if type(value) ~= "string" or VALID_DESIGNS[value] ~= true then value = "modern" end
+	InterruptTrackG = InterruptTrackG or {}
+	InterruptTrack:SV(InterruptTrackG, "DESIGN", value)
+	if InterruptTrack.SetUIDesign ~= nil then InterruptTrack:SetUIDesign(value) end
+	if itset ~= nil and itset.SetDesign ~= nil then itset:SetDesign(value) end
+	if designDropdown ~= nil and designDropdown.SetValue ~= nil and designDropdown.value ~= value then designDropdown:SetValue(value) end
+	ApplyCustomControlsTheme()
 end
 
 local function AddNotice(key, search)
@@ -686,6 +761,8 @@ local function AddSpellListTable()
 			rHl:Hide()
 			if GameTooltip:GetOwner() == sel then GameTooltip:Hide() end
 		end)
+		row.rBg = rBg
+		row.rHl = rHl
 		row.check = cb
 		row.idText = idText
 		row.icon = icon
@@ -710,6 +787,11 @@ local function AddSpellListTable()
 		end
 	end)
 
+	frame.bg = bg
+	frame.topBorder = topBorder
+	frame.botBorder = botBorder
+	frame.headBg = headBg
+	frame.scrollTrackBg = scrollTrackBg
 	frame.headers = {hActive, hID, hSpell}
 	frame.rows = rows
 	frame.emptyText = emptyText
@@ -869,6 +951,7 @@ end
 
 function InterruptTrack:InitSettings()
 	local title = format("|T%s:16:16:0:0|t InterruptTrack v%s", InterruptTrack:GetAddonIcon(), InterruptTrack:GetVersion())
+	local design = InterruptTrack:GetDesign()
 	itset = InterruptTrack:CreateUIWindow({
 		["name"] = "InterruptTrackSettings",
 		["pTab"] = {"CENTER"},
@@ -876,7 +959,9 @@ function InterruptTrack:InitSettings()
 		["height"] = math.max(MIN_HEIGHT, GetConfig("WINDOWHEIGHT", DEFAULT_HEIGHT)),
 		["minWidth"] = MIN_WIDTH,
 		["minHeight"] = MIN_HEIGHT,
-		["navigation"] = true,
+		["navigation"] = "pages",
+		["navWidth"] = 192,
+		["design"] = design,
 		["onResize"] = function(width, height)
 			InterruptTrack:SV(InterruptTrackG, "WINDOWWIDTH", width)
 			InterruptTrack:SV(InterruptTrackG, "WINDOWHEIGHT", height)
@@ -900,21 +985,11 @@ function InterruptTrack:InitSettings()
 	itset:SuspendLayout()
 	itset:AddSearch()
 	itset:AddDiscordFooter("https://discord.gg/qFurNgNqgm")
-	AddCategory("GENERAL")
-	AddCheckbox("MMBTN", true, function(value)
-		if value then
-			InterruptTrack:ShowMMBtn("InterruptTrack")
-		else
-			InterruptTrack:HideMMBtn("InterruptTrack")
-		end
-	end)
 
-	if whatsNew then whatsNew:AddSettingsCheckbox(itset, "2026-12-21") end
-
-	if InterruptTrack.NAMEPLATEFEATURE == true then AddKeybind("MARKKEY", nil, function() InterruptTrack:ApplyKeybind() end) end
-	AddCategory("DISPLAY")
+	AddCategory("DISPLAY", 1, nil, nil, "LID_DISPLAY_DESC", "Interface\\Icons\\Ability_Kick", "LID_NAV_TRACKER")
 	AddDropdown("SORTBY", "ROLE", InterruptTrack:GetSortModes(), function() InterruptTrack:UpdateBars() end)
 	AddCheckbox("SHOWRAIDMARK", true, function() InterruptTrack:UpdateMarks() end)
+	if InterruptTrack.NAMEPLATEFEATURE == true then AddKeybind("MARKKEY", nil, function() InterruptTrack:ApplyKeybind() end) end
 	AddCategory("BAR", 2)
 	AddDropdown("BARTEXTURE", "BLIZZARD", InterruptTrack:GetBarTextures(), function()
 		InterruptTrack:ApplyLayout()
@@ -924,14 +999,16 @@ function InterruptTrack:InitSettings()
 	AddSlider("BARHEIGHT", 24, 10, 60, 1, 0, function() InterruptTrack:ApplyLayout() end)
 	AddSlider("BARSPACING", 2, 0, 20, 1, 0, function() InterruptTrack:ApplyLayout() end)
 	AddSlider("FONTSIZE", math.max(8, math.min(32, math.floor(GetConfig("BARHEIGHT", 24) * 0.5))), 8, 32, 1, 0, function() InterruptTrack:ApplyLayout() end, "2026-12-21")
-	AddCategory("VISIBILITY", 2)
+
+	AddCategory("VISIBILITY", 1, nil, nil, "LID_VISIBILITY_DESC", "Interface\\Icons\\Ability_Stealth", "LID_NAV_TRACKER")
 	AddCheckbox("SHOWSOLO", false, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
 	AddCheckbox("SHOWPARTY", true, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
 	AddCheckbox("SHOWRAID", true, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
 	AddCheckbox("SHOWDUNGEON", true, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
 	AddCheckbox("SHOWPVP", true, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
 	AddCheckbox("ONLYINCOMBAT", false, function() InterruptTrack:UpdateVisibility() end, nil, "2026-12-21")
-	AddCategory("ROTATION")
+
+	AddCategory("ROTATION", 1, nil, nil, "LID_ROTATION_DESC", "Interface\\Icons\\Ability_Warrior_BattleShout", "LID_NAV_TRACKER")
 	local function IsKickRotationEnabled()
 		return InterruptTrack:GV(InterruptTrackG, "KICKROTATION", true) == true
 	end
@@ -963,7 +1040,8 @@ function InterruptTrack:InitSettings()
 		itset:AddDependency(child, IsAnnounceChatEnabled)
 		itset:AddRequirement(child, announceChatCb)
 	end
-	AddCategory("NAMEPLATE")
+
+	AddCategory("NAMEPLATE", 1, nil, nil, "LID_NAMEPLATE_DESC", "Interface\\Icons\\Ability_Warrior_ShieldBash", "LID_NAV_NAMEPLATES")
 	AddCheckbox("NAMEPLATEKICKS", true, function() InterruptTrack:UpdatePlateKicks() end, "LID_NAMEPLATEKICKS_TOOLTIP")
 	AddCategory("KICKTEXT", 2)
 	local function IsPlateKickTextEnabled()
@@ -993,8 +1071,9 @@ function InterruptTrack:InitSettings()
 		InterruptTrack:UpdatePlateKickText()
 	end, "LID_NAMEPLATEKICKTEXTSPELLFILTER_TOOLTIP", "2026-12-28")
 	spellFilterNotice = AddNotice("LID_NAMEPLATEKICKTEXTSPELLFILTER_SECRET", "NAMEPLATEKICKTEXTSPELLFILTER NAMEPLATEKICKTEXTSPELLS")
-	if spellFilterNotice.uiElement then spellFilterNotice.uiElement.depth = (spellFilterNotice.uiElement.depth or 0) + 1 end
+	if spellFilterNotice.uiElement then spellFilterNotice.uiElement.depth = (spellFilterNotice.uiElement.depth or 0) + 2 end
 	itset:AddRequirement(spellFilterNotice, plateKickTextCb)
+	itset:AddRequirement(spellFilterNotice, spellFilterCb)
 	local plateKickTextChildren = {onlyNextCb, customTextEdit, offsetSlider, sizeSlider, colorPicker, spellFilterCb}
 	for _, child in ipairs(plateKickTextChildren) do
 		itset:AddDependency(child, IsPlateKickTextEnabled)
@@ -1006,6 +1085,9 @@ function InterruptTrack:InitSettings()
 		UpdateSpellListHeader()
 	end
 
+	itset:AddDependency(spellListCat, IsPlateKickSpellFilterEnabled, 2)
+	itset:AddRequirement(spellListCat, plateKickTextCb)
+	itset:AddRequirement(spellListCat, spellFilterCb)
 	spellListToolbar = AddSpellListToolbar()
 	spellListTable = AddSpellListTable()
 	for _, child in ipairs({spellListToolbar, spellListTable}) do
@@ -1014,9 +1096,29 @@ function InterruptTrack:InitSettings()
 		itset:AddRequirement(child, spellFilterCb)
 	end
 
+	AddCategory("GENERAL", 1, nil, nil, "LID_GENERAL_DESC", "Interface\\Icons\\Trade_Engineering", "LID_NAV_ADDON")
+	designDropdown = AddDropdown("DESIGN", "modern", {
+		{["value"] = "modern", ["label"] = "LID_DESIGNMODERN"},
+		{["value"] = "materialdark", ["label"] = "LID_DESIGNMATERIALDARK"},
+		{["value"] = "materiallight", ["label"] = "LID_DESIGNMATERIALLIGHT"},
+		{["value"] = "forever", ["label"] = "LID_DESIGNFOREVER"}
+	}, function(value) InterruptTrack:SetDesign(value) end, "2026-12-28")
+	AddCheckbox("MMBTN", true, function(value)
+		if value then
+			InterruptTrack:ShowMMBtn("InterruptTrack")
+		else
+			InterruptTrack:HideMMBtn("InterruptTrack")
+		end
+	end)
+
+	if whatsNew then whatsNew:AddSettingsCheckbox(itset, "2026-12-21") end
+
 	itset:UpdateDependencies()
 	InterruptTrack:UpdateSpellFilterNotice()
 	InterruptTrack:RefreshSpellListUI()
+	if InterruptTrack.SetUIDesign ~= nil then InterruptTrack:SetUIDesign(design) end
+	if itset.ApplyDesign ~= nil then itset:ApplyDesign() end
+	ApplyCustomControlsTheme()
 	itset:ResumeLayout()
 	if itset.HookScript then
 		itset:HookScript("OnShow", function()
@@ -1024,6 +1126,7 @@ function InterruptTrack:InitSettings()
 			if InterruptTrack.ProbeSpellListRestriction then InterruptTrack:ProbeSpellListRestriction() end
 			InterruptTrack:UpdateSpellFilterNotice()
 			InterruptTrack:RefreshSpellListUI()
+			ApplyCustomControlsTheme()
 		end)
 		itset:HookScript("OnHide", function() InterruptTrack:UpdateVisibility() end)
 	end
