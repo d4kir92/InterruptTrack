@@ -198,6 +198,9 @@ local hasRotation = {}
 local knownInterrupts = {}
 local specs = {}
 local lastHello = 0
+local helloGen = 0
+local helloPending = false
+local HELLO_DEBOUNCE = 3
 local msgBlocked = false
 local elapsed = 0
 local markElapsed = 0
@@ -233,9 +236,26 @@ local function SafeString(value)
 	return value
 end
 
+local function HasGroupPeers(checkFn, category)
+	if checkFn == nil or GetNumGroupMembers == nil then return false end
+	local inGroup = nil
+	local count = nil
+	if category ~= nil then
+		inGroup = Safe(checkFn(category), false) == true
+		if inGroup == false then return false end
+		count = Safe(GetNumGroupMembers(category), 0)
+	else
+		inGroup = Safe(checkFn(), false) == true
+		if inGroup == false then return false end
+		count = Safe(GetNumGroupMembers(), 0)
+	end
+
+	return type(count) == "number" and count > 1
+end
+
 local function IsInInstanceGroup()
 	if LE_PARTY_CATEGORY_INSTANCE == nil then return false end
-	return Safe(IsInGroup(LE_PARTY_CATEGORY_INSTANCE), false) == true
+	return HasGroupPeers(IsInGroup, LE_PARTY_CATEGORY_INSTANCE)
 end
 
 local function IsKnown(spellID)
@@ -2149,8 +2169,8 @@ end
 
 local function GetChannel()
 	if IsInInstanceGroup() then return "INSTANCE_CHAT" end
-	if Safe(IsInRaid(), false) == true then return "RAID" end
-	if Safe(IsInGroup(), false) == true then return "PARTY" end
+	if HasGroupPeers(IsInRaid, LE_PARTY_CATEGORY_HOME) then return "RAID" end
+	if HasGroupPeers(IsInGroup, LE_PARTY_CATEGORY_HOME) then return "PARTY" end
 	return nil
 end
 
@@ -2276,15 +2296,50 @@ function InterruptTrack:SendKick(spellID, duration)
 	Send(format("K:%d:%.1f", spellID, duration))
 end
 
-function InterruptTrack:SendHello(force)
+local function DoSendHello(force)
+	if C_ChatInfo == nil or C_ChatInfo.SendAddonMessage == nil then return end
+	local channel = GetChannel()
+	if channel == nil then return end
 	local now = GetTime()
-	if force ~= true and now - lastHello < 5 then return end
+	if force ~= true and lastHello > 0 and now - lastHello < 5 then return end
 	lastHello = now
 	local rotation = "0"
 	if InterruptTrack:GV(GetDB(), "KICKROTATION", true) == true then rotation = "1" end
 	local known = GetKnownInterruptMessage()
 	if known == "" then known = "0" end
-	Send("H:" .. rotation .. ":" .. known)
+	Transmit("H:" .. rotation .. ":" .. known, channel)
+end
+
+function InterruptTrack:SendHello(force)
+	if force == true then
+		helloGen = helloGen + 1
+		helloPending = false
+		DoSendHello(true)
+		return
+	end
+
+	if GetChannel() == nil then
+		helloGen = helloGen + 1
+		helloPending = false
+		return
+	end
+
+	local now = GetTime()
+	if lastHello > 0 and now - lastHello < 5 then return end
+	if helloPending then return end
+	if InterruptTrack.After == nil then
+		DoSendHello(false)
+		return
+	end
+
+	helloPending = true
+	helloGen = helloGen + 1
+	local gen = helloGen
+	InterruptTrack:After(HELLO_DEBOUNCE, function()
+		if helloGen ~= gen then return end
+		helloPending = false
+		DoSendHello(false)
+	end, "ITSendHello")
 end
 
 local function FindEntryByGUID(guid)
