@@ -206,6 +206,7 @@ local lastKickSpell = nil
 local announcer = nil
 local syncedNext = nil
 local announcePending = false
+local chatPending = nil
 local lastChatAnnounce = {}
 local CHATANNOUNCECD = 3
 local debug = false
@@ -462,13 +463,14 @@ function InterruptTrack:GetBarTexture()
 end
 
 function InterruptTrack:UpdateRoster()
-	if IsInGroup() == false and IsInInstanceGroup() == false then
+	if Safe(IsInGroup(), false) == false and IsInInstanceGroup() == false then
 		wipe(hasAddon)
 		wipe(hasBliZzi)
 		wipe(hasRotation)
 		wipe(knownInterrupts)
 		wipe(specs)
 		wipe(lastChatAnnounce)
+		chatPending = nil
 		syncedNext = nil
 	end
 
@@ -989,6 +991,8 @@ function InterruptTrack:UpdateBars()
 	local afterKicker = nil
 	local wasPending = announcePending
 	announcePending = false
+	local chatEnabled = InterruptTrack:GV(GetDB(), "ANNOUNCEKICKCHAT", false) == true
+	local myGUID = Safe(UnitGUID("player"))
 	if rotation then
 		local mine = IsAnnouncer()
 		if mine == false and syncedNext ~= nil then
@@ -997,9 +1001,45 @@ function InterruptTrack:UpdateBars()
 			nextKicker, afterKicker = GetNextInRotation()
 		end
 
-		if mine and wasPending then InterruptTrack:AnnounceNext(nextKicker, afterKicker) end
-	elseif wasPending and lastKicker ~= nil and lastKicker == Safe(UnitGUID("player")) then
-		InterruptTrack:AnnounceChat(lastKicker, lastKickSpell, nil, nil)
+		if mine and wasPending then
+			if InterruptTrack:AnnounceNext(nextKicker, afterKicker) == "locked" and chatEnabled then
+				chatPending = {
+					["kickerGUID"] = lastKicker,
+					["kickerSpellID"] = lastKickSpell,
+					["rotation"] = true,
+					["time"] = GetTime()
+				}
+			else
+				chatPending = nil
+			end
+		elseif chatPending ~= nil then
+			if chatEnabled == false or GetTime() - chatPending.time > CHATANNOUNCECD then
+				chatPending = nil
+			elseif mine and chatPending.rotation == true then
+				local res = InterruptTrack:AnnounceChat(chatPending.kickerGUID, chatPending.kickerSpellID, nextKicker, afterKicker)
+				if res ~= "locked" then chatPending = nil end
+			end
+		end
+	elseif wasPending and lastKicker ~= nil and lastKicker == myGUID then
+		if InterruptTrack:AnnounceChat(lastKicker, lastKickSpell, nil, nil) == "locked" and chatEnabled then
+			chatPending = {
+				["kickerGUID"] = lastKicker,
+				["kickerSpellID"] = lastKickSpell,
+				["rotation"] = false,
+				["time"] = GetTime()
+			}
+		else
+			chatPending = nil
+		end
+	elseif chatPending ~= nil then
+		if chatEnabled == false or GetTime() - chatPending.time > CHATANNOUNCECD then
+			chatPending = nil
+		elseif chatPending.rotation == false and chatPending.kickerGUID ~= nil and chatPending.kickerGUID == myGUID then
+			local res = InterruptTrack:AnnounceChat(chatPending.kickerGUID, chatPending.kickerSpellID, nil, nil)
+			if res ~= "locked" then chatPending = nil end
+		else
+			chatPending = nil
+		end
 	end
 
 	PK.next = nextKicker
@@ -2114,26 +2154,62 @@ local function GetChannel()
 	return nil
 end
 
-local function IsChatRestricted()
-	if msgBlocked == true then return true end
-	if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown then
-		local ok, locked = pcall(C_ChatInfo.InChatMessagingLockdown)
-		if ok == false or Safe(locked, true) == true then return true end
+local function IsRestrictionActive(kind)
+	if kind == nil or C_RestrictedActions == nil then return false end
+	if type(C_RestrictedActions.GetAddOnRestrictionState) == "function" then
+		local ok, state = pcall(C_RestrictedActions.GetAddOnRestrictionState, kind)
+		if ok == false or IsSecret(state) or (InterruptTrack.CanAccessValue and InterruptTrack:CanAccessValue(state) ~= true) then return true end
+		local inactive = Enum and Enum.AddOnRestrictionState and Enum.AddOnRestrictionState.Inactive or 0
+		return state ~= inactive
 	end
 
-	if C_RestrictedActions and C_RestrictedActions.IsAddOnRestrictionActive and Enum and Enum.AddOnRestrictionType then
-		local types = Enum.AddOnRestrictionType
-		local checks = {types.Encounter, types.ChallengeMode, types.PvPMatch}
-		for i = 1, #checks do
-			local kind = checks[i]
-			if kind ~= nil then
-				local ok, active = pcall(C_RestrictedActions.IsAddOnRestrictionActive, kind)
-				if ok == false or Safe(active, true) == true then return true end
-			end
-		end
+	if type(C_RestrictedActions.IsAddOnRestrictionActive) == "function" then
+		local ok, active = pcall(C_RestrictedActions.IsAddOnRestrictionActive, kind)
+		if ok == false or IsSecret(active) or (InterruptTrack.CanAccessValue and InterruptTrack:CanAccessValue(active) ~= true) then return true end
+		return active == true
 	end
 
 	return false
+end
+
+local function DebugRestrictionState(kind)
+	if kind == nil then return "n/a" end
+	if C_RestrictedActions == nil then return "no-api" end
+	if type(C_RestrictedActions.GetAddOnRestrictionState) == "function" then
+		local ok, state = pcall(C_RestrictedActions.GetAddOnRestrictionState, kind)
+		if ok == false then return "err" end
+		return DebugValue(state)
+	end
+
+	if type(C_RestrictedActions.IsAddOnRestrictionActive) == "function" then
+		local ok, active = pcall(C_RestrictedActions.IsAddOnRestrictionActive, kind)
+		if ok == false then return "err" end
+		return DebugValue(active)
+	end
+
+	return "no-fn"
+end
+
+local function IsChatRestricted()
+	if C_ChatInfo and type(C_ChatInfo.InChatMessagingLockdown) == "function" then
+		local ok, locked = pcall(C_ChatInfo.InChatMessagingLockdown)
+		if ok == false or IsSecret(locked) or (InterruptTrack.CanAccessValue and InterruptTrack:CanAccessValue(locked) ~= true) or locked == true then return true end
+	end
+
+	if C_RestrictedActions and Enum and Enum.AddOnRestrictionType then
+		local types = Enum.AddOnRestrictionType
+		if IsRestrictionActive(types.Chat) or IsRestrictionActive(types.Encounter) or IsRestrictionActive(types.ChallengeMode) or IsRestrictionActive(types.PvPMatch) then return true end
+	end
+
+	return false
+end
+
+local function SafeSpellName(spellID)
+	spellID = Safe(spellID)
+	if spellID == nil then return nil end
+	local ok, name = pcall(InterruptTrack.GetSpellInfo, InterruptTrack, spellID)
+	if ok == false then return nil end
+	return SafeString(name)
 end
 
 local function SendChatSafe(text, channel)
@@ -2150,8 +2226,13 @@ local function SendChatSafe(text, channel)
 	end
 
 	if sendFunc == nil then return false end
-	local ok = pcall(sendFunc, text, channel)
-	return ok == true
+	local ok, err = pcall(sendFunc, text, channel)
+	if ok == false then
+		InterruptTrack:DEBUG("CHAT SEND FAILED", tostring(err))
+		return false
+	end
+
+	return true
 end
 
 local function Send(msg)
@@ -2301,43 +2382,58 @@ function InterruptTrack:FormatAnnounceChat(kickerName, kickerSpell, nowName, now
 end
 
 function InterruptTrack:AnnounceChat(kickerGUID, kickerSpellID, nowGUID, nextGUID)
-	if InterruptTrack:GV(GetDB(), "ANNOUNCEKICKCHAT", false) ~= true then return end
-	if IsChatRestricted() then return end
+	if InterruptTrack:GV(GetDB(), "ANNOUNCEKICKCHAT", false) ~= true then return false end
+	if IsChatRestricted() then
+		InterruptTrack:DEBUG("CHAT ANNOUNCE SKIPPED: chat restricted")
+		return "locked"
+	end
+
 	local channel = GetChannel()
-	if channel == nil then return end
+	if channel == nil then
+		InterruptTrack:DEBUG("CHAT ANNOUNCE SKIPPED: no group channel")
+		return false
+	end
+
 	kickerGUID = SafeString(kickerGUID)
 	nowGUID = SafeString(nowGUID)
 	nextGUID = SafeString(nextGUID)
 	local throttleKey = kickerGUID or nowGUID
-	if throttleKey == nil then return end
+	if throttleKey == nil then return false end
 	local now = GetTime()
-	if lastChatAnnounce[throttleKey] ~= nil and now - lastChatAnnounce[throttleKey] < CHATANNOUNCECD then return end
+	if lastChatAnnounce[throttleKey] ~= nil and now - lastChatAnnounce[throttleKey] < CHATANNOUNCECD then return false end
 	local kickerEntry = FindEntryByGUID(kickerGUID)
 	local kickerName = kickerEntry and SafeString(kickerEntry.name) or nil
 	local kickerSpell = nil
 	if kickerName then
 		local spellID = Safe(kickerSpellID)
 		if spellID == nil and kickerEntry then spellID = kickerEntry.spellID end
-		kickerSpell = spellID and SafeString(InterruptTrack:GetSpellInfo(spellID)) or nil
+		kickerSpell = SafeSpellName(spellID)
 	end
 
 	local nowEntry = FindReadyEntryByGUID(nowGUID)
 	local nowName = nowEntry and SafeString(nowEntry.name) or nil
-	local nowSpell = nowName and nowEntry.spellID and SafeString(InterruptTrack:GetSpellInfo(nowEntry.spellID)) or nil
+	local nowSpell = nowName and SafeSpellName(nowEntry.spellID) or nil
 	local nextEntry = FindReadyEntryByGUID(nextGUID)
 	local nextName = nextEntry and SafeString(nextEntry.name) or nil
-	local nextSpell = nextName and nextEntry.spellID and SafeString(InterruptTrack:GetSpellInfo(nextEntry.spellID)) or nil
+	local nextSpell = nextName and SafeSpellName(nextEntry.spellID) or nil
 	local msg = InterruptTrack:FormatAnnounceChat(kickerName, kickerSpell, nowName, nowSpell, nextName, nextSpell)
-	if msg == nil then return end
+	if msg == nil then
+		InterruptTrack:DEBUG("CHAT ANNOUNCE SKIPPED: empty message")
+		return false
+	end
+
 	if SendChatSafe(msg, channel) then
 		lastChatAnnounce[throttleKey] = now
 		InterruptTrack:DEBUG("CHAT ANNOUNCE", msg)
+		return true
 	end
+
+	return false
 end
 
 function InterruptTrack:AnnounceNext(guid, secondGuid)
 	if guid ~= nil then Send("N:" .. guid) end
-	InterruptTrack:AnnounceChat(lastKicker, lastKickSpell, guid, secondGuid)
+	return InterruptTrack:AnnounceChat(lastKicker, lastKickSpell, guid, secondGuid)
 end
 
 function InterruptTrack:HasAddon(name)
@@ -2513,7 +2609,20 @@ function InterruptTrack:CheckSecrets()
 	end
 
 	InterruptTrack:MSG("plate count", count)
-	InterruptTrack:MSG("group", tostring(IsInGroup()), "| instance group", tostring(IsInInstanceGroup()), "| messages blocked", tostring(msgBlocked))
+	InterruptTrack:MSG("group", tostring(Safe(IsInGroup(), false)), "| instance group", tostring(IsInInstanceGroup()), "| messages blocked", tostring(msgBlocked))
+	local lockdownState = "no-api"
+	if C_ChatInfo and type(C_ChatInfo.InChatMessagingLockdown) == "function" then
+		local lockOk, locked = pcall(C_ChatInfo.InChatMessagingLockdown)
+		if lockOk then
+			lockdownState = DebugValue(locked)
+		else
+			lockdownState = "err"
+		end
+	end
+
+	local rTypes = Enum and Enum.AddOnRestrictionType or nil
+	InterruptTrack:MSG("chat announce", tostring(InterruptTrack:GV(GetDB(), "ANNOUNCEKICKCHAT", false) == true), "| channel", tostring(GetChannel()), "| rotation", tostring(InterruptTrack:GV(GetDB(), "KICKROTATION", true) == true), "| isAnnouncer", tostring(IsAnnouncer()), "| announcer", DebugValue(announcer))
+	InterruptTrack:MSG("chat restricted", tostring(IsChatRestricted()), "| lockdown", lockdownState, "| Chat", DebugRestrictionState(rTypes and rTypes.Chat), "| Encounter", DebugRestrictionState(rTypes and rTypes.Encounter), "| ChallengeMode", DebugRestrictionState(rTypes and rTypes.ChallengeMode), "| PvPMatch", DebugRestrictionState(rTypes and rTypes.PvPMatch))
 	InterruptTrack:MSG("spell list restricted", tostring(InterruptTrack:IsSpellListRestricted()), "| observed", tostring(PT.enemyCastSecret), "| probed", tostring(PT.probedSecret))
 	for i, unit in ipairs(UNITS) do
 		if Safe(UnitExists(unit), false) then
